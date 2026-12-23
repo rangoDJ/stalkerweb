@@ -22,6 +22,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,6 +61,7 @@ class PlayerViewModel(
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var sleepTimerJob: Job? = null
+    private var streamJob: Job? = null
 
     val castManager: CastManager? = runCatching { CastManager(application) }.getOrNull()
 
@@ -120,13 +122,19 @@ class PlayerViewModel(
                 // portal is connected) inside runCatching's reach — without it the
                 // failure propagates to the parent job and crashes the app.
                 coroutineScope {
-                    val channels = async { repository.getChannels() }
+                    val channels = async { repository.getChannelList() }
                     val logos    = async { repository.getLogoMap() }
                     val favs     = async { repository.getFavoriteIds() }
                     Triple(channels.await(), logos.await(), favs.await())
                 }
-            }.onSuccess { (channels, logos, favs) ->
-                val firstGenre = channels.mapNotNull { it.genre }
+            }.onSuccess { (list, logos, favs) ->
+                // Mid-load the server may have fewer channels than the cache does.
+                val channels = if (list.loading && list.channels.size < _state.value.channels.size)
+                    _state.value.channels else list.channels
+                // Open on the playing channel's genre so it is in the visible list.
+                val activeGenre = channels
+                    .find { it.uniqueId == _state.value.activeChannelId }?.genre?.takeIf { it.isNotBlank() }
+                val firstGenre = activeGenre ?: channels.mapNotNull { it.genre }
                     .filter { it.isNotBlank() }.distinct().sorted().firstOrNull()
                 _state.value = _state.value.copy(
                     channels      = channels,
@@ -144,9 +152,13 @@ class PlayerViewModel(
         // Resolve via the backend so we know the engine type (hls/mpegts/native)
         // and feed ExoPlayer the correct MIME — assuming HLS for everything breaks
         // the raw-MPEG-TS channels the backend now serves.
-        viewModelScope.launch {
+        // Cancel the previous zap: a slow response for a channel the user has
+        // already left must not start playing over the new one.
+        streamJob?.cancel()
+        streamJob = viewModelScope.launch {
+            val info = repository.resolveStream(channelId)
+            ensureActive()
             runCatching {
-                val info = repository.resolveStream(channelId)
                 val mime = when (info.type) {
                     "hls"    -> MimeTypes.APPLICATION_M3U8
                     "mpegts" -> MimeTypes.VIDEO_MP2T
@@ -163,7 +175,7 @@ class PlayerViewModel(
                     repository.pushWatched(channel, _state.value.logoMap[channelId])
                 }
                 // Keep Cast session in sync with channel changes
-                castManager?.setStream(info.url, channel?.name)
+                castManager?.setStream(info.url, channel?.name, info.type)
             }.onFailure { e ->
                 android.util.Log.e("PlayerViewModel", "loadStream failed: ${e.message}")
                 // If the controller we used became disconnected, clear it so the next
@@ -171,6 +183,17 @@ class PlayerViewModel(
                 if (_player.value == p) _player.value = null
             }
         }
+    }
+
+    /** PlaybackService clears the player when the app is backgrounded; restart the
+     *  current channel when the user comes back to the player screen. */
+    fun resumeAfterBackground() {
+        val channelId = _state.value.activeChannelId.ifBlank { return }
+        // Still making the first connection; it starts playback itself.
+        if (_player.value == null && controllerFuture?.isDone == false) return
+        val controller = _player.value as? MediaController
+        if (controller == null || !controller.isConnected) init(channelId)
+        else if (controller.mediaItemCount == 0) loadStream(channelId)
     }
 
     fun selectChannel(channelId: String) {

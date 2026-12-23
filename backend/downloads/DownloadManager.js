@@ -13,11 +13,16 @@ const crypto = require('crypto');
 const { spawn: spawnProcess } = require('child_process');
 const EventEmitter = require('events');
 const FfmpegService = require('../stalker/FfmpegService');
+const { pipeline } = require('stream');
+const axios = require('axios');
+const { GuardedHttpAgent, GuardedHttpsAgent, assertAllowedUrl } = require('../lib/outbound');
 const log = require('../logger');
 const TAG = 'downloads';
 
+const guardedHttp = axios.create({ httpAgent: new GuardedHttpAgent(), httpsAgent: new GuardedHttpsAgent() });
+
 function sanitizeFilename(name) {
-  const cleaned = String(name || 'download').replace(/[/\\?%*:|"<>]/g, '_').trim();
+  const cleaned = String(name || 'download').replace(/[/\\?%*:|"<>\p{Cc}]/gu, '_').trim().replace(/^\.+/, '_');
   return cleaned.slice(0, 200) || 'download';
 }
 
@@ -116,6 +121,8 @@ class DownloadManager extends EventEmitter {
       });
       if (!streamUrl) throw new Error('Could not resolve stream URL');
 
+      await assertAllowedUrl(streamUrl);
+
       const cleanUrl = streamUrl.split('?')[0].split('#')[0];
       const isHls = /\.(m3u8?|m3u)$/i.test(cleanUrl);
       if (isHls && !FfmpegService.isAvailable()) {
@@ -136,7 +143,9 @@ class DownloadManager extends EventEmitter {
       if (isHls) {
         await this._downloadWithFfmpeg(streamUrl, headers, tmpPath, job, controller);
       } else {
-        const http = client?.getHttpClient ? client.getHttpClient() : require('axios');
+        // Only the portal itself needs the session cookies; everything else goes
+        // through the guarded client, which re-checks redirects.
+        const http = client?.isPortalUrl?.(streamUrl) ? client.getHttpClient() : guardedHttp;
 
         const response = await http.get(streamUrl, {
           headers, responseType: 'stream', signal: controller.signal, validateStatus: () => true,
@@ -154,10 +163,8 @@ class DownloadManager extends EventEmitter {
             // Throttle progress broadcasts — don't flood every SSE subscriber per chunk.
             if (now - lastEmit > 500) { lastEmit = now; this._emitUpdate(); }
           });
-          response.data.on('error', reject);
-          writeStream.on('error', reject);
-          writeStream.on('finish', resolve);
-          response.data.pipe(writeStream);
+          // pipeline closes the file handle on every failure path too.
+          pipeline(response.data, writeStream, (err) => (err ? reject(err) : resolve()));
         });
       }
 

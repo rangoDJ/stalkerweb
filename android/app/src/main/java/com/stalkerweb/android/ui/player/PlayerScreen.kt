@@ -41,6 +41,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.mediarouter.app.MediaRouteButton
 import com.google.android.gms.cast.framework.CastButtonFactory
@@ -130,6 +132,19 @@ fun PlayerScreen(
         onDispose {
             onSetPipEnabled(false)
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    // PlaybackService stops and clears the player once the app is backgrounded, so
+    // coming back needs an explicit restart or the screen stays on a spinner.
+    var wasStopped by remember { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        wasStopped = true
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        if (wasStopped) {
+            wasStopped = false
+            viewModel.resumeAfterBackground()
         }
     }
 

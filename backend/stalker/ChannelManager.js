@@ -104,7 +104,19 @@ class ChannelManager {
   // instead of resetting _channels and starting a second concurrent fetch.
   loadChannels() {
     if (!this._loadChannelsPromise) {
-      this._loadChannelsPromise = this._doLoadChannels().finally(() => {
+      // Keep the list we already have if a reload fails part-way.
+      const previous = { channels: this._channels, index: this._channelIndex, legacy: this._legacyIndex };
+      this._loadChannelsPromise = this._doLoadChannels().catch((e) => {
+        if (this._channels.length < previous.channels.length) {
+          this._channels     = previous.channels;
+          this._channelIndex = previous.index;
+          this._legacyIndex  = previous.legacy;
+        }
+        throw e;
+      }).finally(() => {
+        // Always leave the loading state, or clients wait forever and no later
+        // request is allowed to start a new load.
+        this._progress = { ...this._progress, loading: false, channelCount: this._channels.length };
         this._loadChannelsPromise = null;
       });
     }
@@ -240,7 +252,8 @@ class ChannelManager {
     for (const item of items) {
       if (!item?.name) continue;
 
-      const rawGenreId = item.tv_genre_id || '';
+      // Some portals send numeric ids; group ids are compared as strings.
+      const rawGenreId = String(item.tv_genre_id || '');
       const channel = {
         uniqueId: _uniqueIdFor(item),
         // What uniqueId used to be: a 32-bit hash of name+number. Two distinct
@@ -261,17 +274,8 @@ class ChannelManager {
       };
 
       // Pages are fetched in parallel and the portal's list can shift between
-      // requests, so the same channel can arrive on two pages; uniqueId is also
-      // a 32-bit hash of name+number, which can collide outright. The index is a
-      // Map and absorbed both silently, but _channels did not — leaving the array
-      // holding duplicates the index never showed. Clients that key a list by
-      // uniqueId (the Android channel list does) then crash outright on it.
-      // Pages are fetched in parallel and the portal's list can shift between
-      // requests, so the same channel can arrive on two pages; uniqueId is also
-      // a 32-bit hash of name+number, which can collide outright. The index is a
-      // Map and absorbed both silently, but _channels did not — leaving the array
-      // holding duplicates the index never showed. Clients that key a list by
-      // uniqueId (the Android channel list does) then crash outright on it.
+      // requests, so the same channel can arrive on two pages. Clients that key a
+      // list by uniqueId (the Android channel list does) crash on duplicates.
       if (this._channelIndex.has(channel.uniqueId)) continue;
 
       this._channels.push(channel);
@@ -302,9 +306,9 @@ class ChannelManager {
     const items = Array.isArray(data.js) ? data.js : Object.values(data.js);
     for (const item of items) {
       if (!item?.title) continue;
-      const name = item.title.charAt(0).toUpperCase() + item.title.slice(1);
+      const name = String(item.title).charAt(0).toUpperCase() + String(item.title).slice(1);
       this._groups.push({
-        id: item.id || '',
+        id: String(item.id ?? ''),
         name,
         alias: item.alias || '',
       });

@@ -1,8 +1,7 @@
 node_modules/
 dist/
 .env
-data/cache/
-data/config.json
-data/profiles.json
+/data/
+/backend/data/
 *.log
 .claude/

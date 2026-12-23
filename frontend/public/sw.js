@@ -39,8 +39,11 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(
       fetch(e.request)
         .then(response => {
-          const clone = response.clone();
-          caches.open(CACHE).then(c => c.put(OFFLINE, clone));
+          // Don't keep an error or login response as the offline shell.
+          if (response.ok) {
+            const clone = response.clone();
+            caches.open(CACHE).then(c => c.put(OFFLINE, clone));
+          }
           return response;
         })
         .catch(() => caches.match(OFFLINE))

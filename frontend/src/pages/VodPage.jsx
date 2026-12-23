@@ -374,8 +374,8 @@ export default function VodPage() {
       }
       setTotalItems(r.totalItems)
       setTotalPages(r.totalPages)
-      setCurrentPage(page)
-      setHasMore(page < r.totalPages)
+      setCurrentPage(r.page) // the server may return several pages at once
+      setHasMore(r.page < r.totalPages)
     } catch (e) {
       if (itemsTokenRef.current === token) setItemsError(e.message)
     } finally {

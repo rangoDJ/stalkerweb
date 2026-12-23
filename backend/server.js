@@ -13,11 +13,12 @@ if (process.stderr._handle?.setBlocking) process.stderr._handle.setBlocking(true
 try { require('dns').setDefaultResultOrder('ipv4first'); } catch { /* older Node */ }
 
 const express = require('express');
-const cors = require('cors');
 const helmet = require('helmet');
 const path = require('path');
 const fs = require('fs');
 const config = require('./config');
+const { accessControl, sameSiteWrites, passwordEnabled } = require('./middleware/access');
+const { resolveDownloadDir } = require('./lib/downloadDir');
 
 // Ensure data directories exist
 fs.mkdirSync(config.dataDir, { recursive: true });
@@ -33,9 +34,11 @@ app.set('trust proxy', 1);
 
 // ── Middleware ─────────────────────────────────────────────────────────────
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' }, contentSecurityPolicy: false }));
-app.use(cors());
+// No CORS headers on the API: the web UI is same-origin and native apps don't
+// need them. Media routes under /proxy set their own (Chromecast requires it).
+app.use(sameSiteWrites);
+app.use(accessControl);
 app.use(express.json());
-app.use(express.urlencoded({ extended: false }));
 
 // ── Shared application state (single active session) ──────────────────────
 const appState = {
@@ -199,7 +202,7 @@ const vodRoutes    = require('./routes/vod')(appState, config);
 
 const DownloadManager = require('./downloads/DownloadManager');
 const downloadsCache = new (require('./cache/CacheManager'))(config.dataDir);
-const downloadManager = new DownloadManager(appState, () => downloadsCache.load()?.download_dir || config.downloadDir);
+const downloadManager = new DownloadManager(appState, () => resolveDownloadDir(downloadsCache.load()?.download_dir, config));
 const downloadsRoutes = require('./routes/downloads')(downloadManager, appState);
 
 const channelRoutes = require('./routes/channels')(appState);
@@ -231,6 +234,8 @@ app.use('/api/xmltv', xmltvRoutes);
 app.use('/api/logs', logsRoutes);
 // /proxy must be registered before the SPA static fallback
 app.use('/proxy', proxyRoutes);
+// Unknown API paths are a JSON 404, not the SPA shell with a 200.
+app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 
 // ── Serve frontend (built React app) ──────────────────────────────────────
 const frontendDist = path.join(__dirname, '..', 'frontend', 'dist');
@@ -281,8 +286,10 @@ if (fs.existsSync(frontendDist)) {
 
 // ── Global error handler ───────────────────────────────────────────────────
 app.use((err, _req, res, _next) => {
-  log.error('server', `unhandled error: ${err.message}`);
-  res.status(500).json({ error: err.message || 'Internal server error' });
+  const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+  log[status === 500 ? 'error' : 'warn']('server', `request error: ${err.message}`);
+  if (res.headersSent) return res.destroy();
+  res.status(status).json({ error: err.message || 'Internal server error' });
 });
 
 // ── Auto-reconnect from saved config on startup ────────────────────────────
@@ -311,6 +318,7 @@ async function tryAutoConnect() {
 const httpServer = app.listen(config.port, () => {
   log.info('server', `stalkerweb running on http://0.0.0.0:${config.port}`);
   log.info('server', `dataDir: ${config.dataDir}`);
+  if (!passwordEnabled) log.warn('server', 'APP_PASSWORD is not set — anyone who can reach this port has full access');
   tryAutoConnect();
 });
 

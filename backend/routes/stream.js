@@ -9,6 +9,7 @@
 const express = require('express');
 const router = express.Router();
 const CacheManager = require('../cache/CacheManager');
+const { withKey } = require('../middleware/access');
 const log = require('../logger');
 const TAG = 'stream';
 
@@ -100,7 +101,7 @@ module.exports = function streamRoutes(appState, config) {
     res.json({
       channelId:   rawId, // string — some clients (Android) type this as String, not a number
       channelName: channel.name,
-      streamUrl:   `/proxy/stream/${rawId}`,
+      streamUrl:   withKey(`/proxy/stream/${rawId}`),
       streamType,
     });
   });

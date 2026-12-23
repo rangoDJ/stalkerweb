@@ -12,6 +12,7 @@
 'use strict';
 
 const { spawn, spawnSync } = require('child_process');
+const { assertAllowedUrl } = require('../lib/outbound');
 const log = require('../logger');
 const TAG = 'ffmpeg';
 
@@ -78,6 +79,13 @@ async function probeCodecs(streamUrl, headers = null) {
   const hit = _probeCache.get(cacheKey);
   if (hit && Date.now() - hit.ts < PROBE_TTL_MS) return hit.probe;
 
+  try {
+    await assertSafeInput(streamUrl);
+  } catch (e) {
+    log.warn(TAG, `probe refused: ${e.message}`);
+    return null;
+  }
+
   const inputArgs = _inputArgs(streamUrl, headers);
   return new Promise((resolve) => {
     const probe = spawn('ffprobe', [
@@ -94,7 +102,10 @@ async function probeCodecs(streamUrl, headers = null) {
     probe.stdout.on('data', d => { out += d.toString(); });
 
     const finish = (result) => {
-      if (result) _probeCache.set(cacheKey, { probe: result, ts: Date.now() });
+      if (result) {
+        _probeCache.set(cacheKey, { probe: result, ts: Date.now() });
+        if (_probeCache.size > 2000) _probeCache.delete(_probeCache.keys().next().value);
+      }
       resolve(result);
     };
 
@@ -131,6 +142,13 @@ async function probeCodecs(streamUrl, headers = null) {
   });
 }
 
+// Multicast/RTSP sources come from the portal's channel list; http(s) goes
+// through the same private-address rules as every other fetch.
+async function assertSafeInput(url) {
+  if (/^(udp|rtp|rtsp|igmp|mc):\/\//i.test(url)) return;
+  await assertAllowedUrl(url);
+}
+
 // ── Input args for each protocol ─────────────────────────────────────────────
 
 function _inputArgs(url, headers = null) {
@@ -150,6 +168,8 @@ function _inputArgs(url, headers = null) {
   // alive across transient CDN drops/keep-alive closes instead of EOF-ing the
   // pipe (which would stall the browser player).
   return [
+    // A remote playlist must not be able to point ffmpeg at local files.
+    '-protocol_whitelist', 'http,https,tcp,tls,crypto,httpproxy',
     '-reconnect', '1',
     '-reconnect_streamed', '1',
     '-reconnect_delay_max', '5',
@@ -213,6 +233,13 @@ function buildDownloadArgs(streamUrl, headers, outPath, probe = null) {
 // on immediate failure — e.g. spawn error).
 
 async function transcode(streamUrl, req, res, headers = null) {
+  try {
+    await assertSafeInput(streamUrl);
+  } catch (e) {
+    log.warn(TAG, `transcode refused: ${e.message}`);
+    return res.status(403).send(e.message);
+  }
+
   // Probe first so we pick the right codec args
   const probe = await probeCodecs(streamUrl, headers);
 

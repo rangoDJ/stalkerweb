@@ -17,9 +17,13 @@
 
 const express = require('express');
 const router = express.Router();
+const crypto = require('crypto');
 const log = require('../logger');
 
 const TOKEN = process.env.LOG_MONITOR_TOKEN || '';
+
+const digest = (s) => crypto.createHash('sha256').update(s).digest();
+const same   = (a, b) => crypto.timingSafeEqual(digest(a), digest(b));
 
 // Level ordering for stream-side filtering (mirrors logger.js).
 const LEVELS = { debug: 0, info: 1, warn: 2, error: 3 };
@@ -35,11 +39,12 @@ function authorize(req, res, next) {
   if (TOKEN) {
     const bearer = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
     const provided = req.query.token || bearer;
-    if (provided === TOKEN) return next();
+    if (typeof provided === 'string' && same(provided, TOKEN)) return next();
     res.set('WWW-Authenticate', 'Bearer');
     return res.status(401).json({ error: 'invalid or missing log monitor token' });
   }
-  if (isLoopback(req)) return next();
+  // A forwarded header means a same-host reverse proxy is relaying someone else.
+  if (isLoopback(req) && !req.get('x-forwarded-for')) return next();
   return res.status(403).json({
     error: 'log monitor restricted to localhost; set LOG_MONITOR_TOKEN to allow remote access',
   });
@@ -70,7 +75,6 @@ router.get('/stream', (req, res) => {
     'Content-Type':  'text/event-stream',
     'Cache-Control': 'no-cache',
     'Connection':    'keep-alive',
-    'Access-Control-Allow-Origin': '*',
     'X-Accel-Buffering': 'no', // disable proxy buffering (nginx)
   });
   res.flushHeaders();

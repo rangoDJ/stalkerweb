@@ -92,8 +92,12 @@ side by side on the same device.
 
 ## Security
 
+- **Login** — set `APP_PASSWORD` to require a password for the web UI, API and Android app (HTTP Basic, any username). Without it, anyone who can reach the port has full access, so don't expose it to the internet. Copy the M3U/XMLTV links from the Setup page: with a password set they include a read-only key.
+- **Unprivileged container** — the server runs as `PUID`:`PGID` (default 1000:1000). Data written by older releases is handed over on first start.
 - **Rate Limiting** — Auth endpoints are rate-limited to prevent brute-force attacks.
-- **SSRF Protection** — The HLS proxy validates all proxied URLs match the connected portal domain.
+- **SSRF Protection** — The HLS proxy only serves URLs it signed itself, and streams, logos and downloads can't reach private addresses, including through DNS or redirects. LAN addresses are allowed when the portal itself is on the LAN; list other hosts in `ALLOWED_PRIVATE_HOSTS`.
+- **Download folder** — must be inside `DOWNLOAD_DIR` or a folder listed in `DOWNLOAD_ROOTS`.
+- **Cross-site requests** — changes sent from other websites are refused. If your reverse proxy rewrites the `Host` header, list your public address in `ALLOWED_ORIGINS`.
 - **Input Validation** — Express-validator middleware sanitizes channel IDs, URLs, and auth fields on all critical routes.
 - **Structured Logging** — All backend operations log via a structured logger with severity levels, redacted tokens.
 - **Container HEALTHCHECK** — Docker monitors the service health and restarts on failure.
@@ -102,7 +106,7 @@ side by side on the same device.
 
 ## HLS Proxy
 
-StalkerWeb includes a built-in HLS proxy that forwards stream requests to the portal on behalf of external clients (Jellyfin, VLC, etc.). All proxy URLs are SSRF-guarded against the connected portal domain.
+StalkerWeb includes a built-in HLS proxy that forwards stream requests to the portal on behalf of external clients (Jellyfin, VLC, etc.). Sub-playlist and segment URLs are signed by the server.
 
 | Endpoint | Description |
 |---|---|

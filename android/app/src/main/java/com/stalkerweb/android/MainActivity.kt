@@ -34,6 +34,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import kotlinx.coroutines.ensureActive
+import retrofit2.HttpException
 import com.stalkerweb.android.crash.CrashReporter
 import com.stalkerweb.android.data.prefs.AppPrefs
 import com.stalkerweb.android.data.repository.ChannelRepository
@@ -178,8 +180,14 @@ class MainActivity : ComponentActivity() {
 
                 // Whether the VOD section is enabled (controlled from the web Profiles page).
                 var vodEnabled by remember { mutableStateOf(false) }
-                LaunchedEffect(Unit) {
-                    runCatching { repository.isVodEnabled() }.onSuccess { vodEnabled = it }
+                // Re-read whenever the channel list is shown: on first run there is no
+                // server yet at launch, and the setting can change from the web UI.
+                LaunchedEffect(currentRoute) {
+                    if (currentRoute == Screen.Channels.route) {
+                        val enabled = repository.isVodEnabled()
+                        ensureActive() // left the screen mid-request: keep the last answer
+                        vodEnabled = enabled
+                    }
                 }
 
                 // A saved server URL doesn't mean the portal itself is connected —
@@ -188,8 +196,11 @@ class MainActivity : ComponentActivity() {
                 // dumping them on a dead Channels list full of 503 errors.
                 LaunchedEffect(Unit) {
                     if (repository.getServerUrl() != null) {
-                        val status = runCatching { repository.testConnection() }.getOrNull()
-                        if (status?.connected != true) {
+                        val status = runCatching { repository.testConnection() }
+                        val needsPassword = (status.exceptionOrNull() as? HttpException)?.code() == 401
+                        if (needsPassword) {
+                            navController.navigate(Screen.Setup.route)
+                        } else if (status.getOrNull()?.connected != true) {
                             navController.navigate(Screen.Portal.route)
                         }
                     }

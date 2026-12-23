@@ -26,11 +26,12 @@ class CastManager(context: Context) {
     // Url + title of the stream that should be loaded when a session connects
     private var pendingStreamUrl: String? = null
     private var pendingTitle: String?     = null
+    private var pendingType: String       = "hls"
 
     private val sessionListener = object : SessionManagerListener<CastSession> {
         override fun onSessionStarted(session: CastSession, sessionId: String) {
             _isCasting.value = true
-            pendingStreamUrl?.let { loadMediaOnSession(session, it, pendingTitle) }
+            pendingStreamUrl?.let { loadMediaOnSession(session, it, pendingTitle, pendingType) }
         }
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
             _isCasting.value = true
@@ -55,24 +56,31 @@ class CastManager(context: Context) {
 
     /** Call whenever the active channel changes — loads immediately if already casting,
      *  or queues the stream so it loads as soon as a session connects. */
-    fun setStream(url: String, title: String?) {
+    fun setStream(url: String, title: String?, type: String) {
         pendingStreamUrl = url
         pendingTitle     = title
+        pendingType      = type
         val session = castContext?.sessionManager?.currentCastSession ?: return
-        if (session.isConnected) loadMediaOnSession(session, url, title)
+        if (session.isConnected) loadMediaOnSession(session, url, title, type)
     }
 
     fun release() {
         castContext?.sessionManager?.removeSessionManagerListener(sessionListener, CastSession::class.java)
     }
 
-    private fun loadMediaOnSession(session: CastSession, url: String, title: String?) {
+    private fun loadMediaOnSession(session: CastSession, url: String, title: String?, type: String) {
         val meta = MediaMetadata(MediaMetadata.MEDIA_TYPE_GENERIC).apply {
             if (!title.isNullOrBlank()) putString(MediaMetadata.KEY_TITLE, title)
         }
         val mediaInfo = MediaInfo.Builder(url)
             .setStreamType(MediaInfo.STREAM_TYPE_LIVE)
-            .setContentType("application/x-mpegurl")
+            .setContentType(
+                when (type) {
+                    "mpegts" -> "video/mp2t"
+                    "native" -> "video/mp4"
+                    else     -> "application/x-mpegurl"
+                }
+            )
             .setMetadata(meta)
             .build()
         session.remoteMediaClient?.load(

@@ -22,6 +22,8 @@ data class Channel(
 data class ChannelsResponse(
     val channels: List<Channel>,
     val total: Int = 0,
+    // True while the server is still fetching the list from the portal.
+    val loading: Boolean = false,
 )
 
 @JsonClass(generateAdapter = false)

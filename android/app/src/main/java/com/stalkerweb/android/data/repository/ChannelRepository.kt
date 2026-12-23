@@ -49,6 +49,9 @@ private fun languageOf(name: String): String =
 /** A resolved live stream: its absolute URL and the engine hint for the player. */
 data class StreamInfo(val url: String, val type: String)
 
+/** The visible channels, and whether the server is still fetching more. */
+data class ChannelList(val channels: List<Channel>, val loading: Boolean)
+
 class ChannelRepository(private val prefs: AppPrefs) {
 
     private var api: StalkerApi? = null
@@ -56,7 +59,7 @@ class ChannelRepository(private val prefs: AppPrefs) {
     /** Called once on app start — restores a previously saved URL. */
     fun initFromPrefs() {
         val url = prefs.serverUrl ?: return
-        api = runCatching { StalkerApi.create(url) }.getOrElse {
+        api = runCatching { StalkerApi.create(url, prefs.serverPassword) }.getOrElse {
             // Stored URL is somehow invalid (e.g. data corruption). Clear it so
             // the user lands on the Setup screen rather than crashing on every launch.
             prefs.serverUrl = null
@@ -65,17 +68,20 @@ class ChannelRepository(private val prefs: AppPrefs) {
     }
 
     /** Persists the URL and rebuilds the Retrofit client. */
-    fun setServerUrl(url: String) {
+    fun setServerUrl(url: String, password: String = "") {
         val normalized = url.trimEnd('/')
         // Drop the cached channel/logo snapshot when pointing at a different
         // server so the old server's channels don't flash before the refresh.
         if (normalized != prefs.serverUrl) prefs.clearChannelCache()
         prefs.serverUrl = normalized
-        api = runCatching { StalkerApi.create(normalized) }.getOrNull()
+        prefs.serverPassword = password
+        api = runCatching { StalkerApi.create(normalized, password) }.getOrNull()
         invalidateDisabledGenres()
     }
 
     fun getServerUrl(): String? = prefs.serverUrl
+
+    fun getServerPassword(): String = prefs.serverPassword
 
     fun defaultStreamUrl(channelId: String): String {
         val base = prefs.serverUrl?.trimEnd('/') ?: ""
@@ -98,6 +104,7 @@ class ChannelRepository(private val prefs: AppPrefs) {
                       else "$base${resp.streamUrl}"
             StreamInfo(url, resp.streamType.ifBlank { "hls" })
         }.getOrElse {
+            if (it is kotlinx.coroutines.CancellationException) throw it
             StreamInfo("$base/proxy/stream/$channelId", "hls")
         }
     }
@@ -123,8 +130,8 @@ class ChannelRepository(private val prefs: AppPrefs) {
     /** Tests a candidate server URL without persisting it or touching the live
      *  client — so an abandoned/failed edit never leaves the app pointed at a
      *  broken server. Commit with [setServerUrl] only after this succeeds. */
-    suspend fun testServerUrl(url: String): StatusResponse =
-        StalkerApi.create(url.trimEnd('/')).getStatus()
+    suspend fun testServerUrl(url: String, password: String = ""): StatusResponse =
+        StalkerApi.create(url.trimEnd('/'), password).getStatus()
 
     // ── Portal management ─────────────────────────────────────────────────────
 
@@ -207,19 +214,25 @@ class ChannelRepository(private val prefs: AppPrefs) {
 
     private fun invalidateDisabledGenres() { filtersCache = null }
 
-    suspend fun getChannels(): List<Channel> {
-        val channels = requireApi().getChannels().channels
+    suspend fun getChannels(): List<Channel> = getChannelList().channels
+
+    suspend fun getChannelList(): ChannelList {
+        val response = requireApi().getChannels()
+        val channels = response.channels
         val filters  = getProfileFilters()
         val filtered = (if (filters.isEmpty()) channels
                         else channels.filter { filters.allows(it.genre) })
             // The channel and player lists key by uniqueId; a portal returning the
             // same id twice would crash them with "Key was already used".
             .distinctBy { it.uniqueId }
+        // While the server is still loading, this is only part of the list. Don't
+        // let it replace the complete one on disk or use up the one-shot migration.
+        if (response.loading || channels.isEmpty()) return ChannelList(filtered, response.loading)
         // Runs off the network list, which is the only place legacyId appears —
         // the on-disk cache doesn't store it. One-shot; see AppPrefs.
         prefs.migrateLegacyChannelIds(filtered)
         prefs.cacheChannels(filtered)
-        return filtered
+        return ChannelList(filtered, loading = false)
     }
 
     /** Last-known channel list from disk — lets the UI render instantly on cold

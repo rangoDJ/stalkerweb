@@ -476,6 +476,7 @@ export default function SetupPage() {
 
   // ── App preferences / logos / genres / stbemu state ─────────────────────────
   const [epg, setEpg]               = useState(true)
+  const [mediaKey, setMediaKey]                 = useState('')
   const [downloadDir, setDownloadDir]           = useState('')
   const [downloadDirSaving, setDownloadDirSaving] = useState(false)
   const [downloadDirNotice, setDownloadDirNotice] = useState(null)
@@ -554,6 +555,7 @@ export default function SetupPage() {
         setEpg(s.epg_enabled !== false)
         setDownloadDir(s.download_dir || '')
       }
+      setMediaKey(status?.mediaKey || '')
       if (logos) { setLogoOverrides(logos.overrides || {}); setLogoStats(logos.stats || null) }
       if (status?.device) setDeviceProfile(status.device)
       setInitLoading(false)
@@ -958,18 +960,20 @@ export default function SetupPage() {
         {/* ── IPTV Links (M3U / XMLTV) ─────────────────────────────────────── */}
         {(() => {
           const origin = (typeof window !== 'undefined' && window.location?.origin) || ''
+          // With APP_PASSWORD set, feed readers authenticate with this key instead.
+          const key = mediaKey ? `?k=${mediaKey}` : ''
           return (
             <Card title="IPTV Links" description="Add StalkerWeb to Jellyfin, Plex, Emby, Dispatcharr, or any IPTV client using these URLs.">
               <LinkRow
                 label="M3U Playlist"
                 icon={ListVideo}
-                url={`${origin}/api/m3u`}
+                url={`${origin}/api/m3u${key}`}
                 hint="Channel list — add as an M3U / playlist URL in your IPTV client or tuner."
               />
               <LinkRow
                 label="XMLTV EPG Guide"
                 icon={CalendarDays}
-                url={`${origin}/api/xmltv`}
+                url={`${origin}/api/xmltv${key}`}
                 hint={epg
                   ? 'Program guide in XMLTV format — add as the EPG / guide URL alongside the M3U.'
                   : 'Program guide in XMLTV format. Enable EPG below for this to return data.'}

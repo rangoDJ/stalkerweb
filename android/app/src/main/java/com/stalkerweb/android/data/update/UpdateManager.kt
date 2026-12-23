@@ -13,8 +13,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 
-data class ReleaseInfo(val tagName: String, val version: String, val apkUrl: String)
+data class ReleaseInfo(
+    val tagName: String,
+    val version: String,
+    val apkUrl: String,
+    val sha256: String? = null,
+)
 
 class UpdateManager(private val context: Context) {
 
@@ -42,11 +48,19 @@ class UpdateManager(private val context: Context) {
                 return@withContext null
             }
             val assets  = json.getJSONArray("assets")
+            // Releases carry one APK per flavor with different application ids, so
+            // installing the other one adds a second app instead of updating this one.
+            val prefix  = if (com.stalkerweb.android.BuildConfig.IS_TV) "stalkerweb-tv-" else "stalkerweb-mobile-"
             for (i in 0 until assets.length()) {
                 val asset = assets.getJSONObject(i)
-                if (asset.getString("name").endsWith(".apk")) {
+                val name  = asset.getString("name")
+                if (name.startsWith(prefix) && name.endsWith(".apk")) {
                     Log.i("UpdateManager", "New version found: $version")
-                    return@withContext ReleaseInfo(tagName, version, asset.getString("browser_download_url"))
+                    return@withContext ReleaseInfo(
+                        tagName, version, asset.getString("browser_download_url"),
+                        sha256 = asset.optString("digest")
+                            .takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:"),
+                    )
                 }
             }
             null
@@ -75,6 +89,7 @@ class UpdateManager(private val context: Context) {
         val dir      = File(context.externalCacheDir ?: context.cacheDir, "apk_downloads").also { it.mkdirs() }
         val file     = File(dir, "update.apk")
         var received = 0L
+        val digest   = MessageDigest.getInstance("SHA-256")
 
         val nm = NotificationManagerCompat.from(context)
         val progressBuilder = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -91,6 +106,7 @@ class UpdateManager(private val context: Context) {
                 var lastNotifiedPct = -1
                 while (input.read(buf).also { n = it } != -1) {
                     output.write(buf, 0, n)
+                    digest.update(buf, 0, n)
                     received += n
                     if (total > 0) {
                         val pct = (received * 100 / total).toInt()
@@ -108,6 +124,13 @@ class UpdateManager(private val context: Context) {
                     }
                 }
             }
+        }
+
+        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        if (release.sha256 != null && !release.sha256.equals(actual, ignoreCase = true)) {
+            file.delete()
+            nm.cancel(NOTIF_PROGRESS)
+            throw Exception("Downloaded update is corrupt")
         }
 
         // Remember which version this APK is for, so once it's installed we can
@@ -150,7 +173,10 @@ class UpdateManager(private val context: Context) {
         if (!file.exists() || file.length() <= 0) return null
 
         val pending = prefs.getString(KEY_PENDING_VERSION, null)
-        if (pending != null && isNewer(pending, com.stalkerweb.android.BuildConfig.VERSION_NAME)) {
+        // Older TV builds downloaded the phone APK here; it can't update this app.
+        val samePackage = context.packageManager
+            .getPackageArchiveInfo(file.path, 0)?.packageName == context.packageName
+        if (samePackage && pending != null && isNewer(pending, com.stalkerweb.android.BuildConfig.VERSION_NAME)) {
             return file
         }
         // Already installed (or unknown version) → clean up the stale download.

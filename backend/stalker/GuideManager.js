@@ -8,6 +8,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const log = require('../logger');
 const TAG = 'GuideManager';
 
@@ -17,7 +18,7 @@ class GuideManager {
     this.cacheDir = cacheDir;
     this._epgData = null;       // raw js.data from get_epg_info
     this._cacheExpiry = 0;      // unix timestamp when cache expires
-    this._useCache = true;
+    this._period = 0;           // hours covered by _epgData
     this._cacheHours = 4;       // default cache duration
     this._queue = null;         // serializes concurrent loadGuide() calls
   }
@@ -32,64 +33,65 @@ class GuideManager {
   // an already-cached larger window down to a smaller one. Once the first
   // call populates the cache, queued calls resolve from it immediately
   // instead of firing redundant requests.
-  async loadGuide(periodHours = 24) {
-    this._queue = (this._queue || Promise.resolve()).then(
-      () => this._loadGuideOnce(periodHours),
-      () => this._loadGuideOnce(periodHours),
-    );
+  async loadGuide(periodHours = 24, { refresh = false } = {}) {
+    const run = () => this._loadGuideOnce(periodHours, refresh);
+    this._queue = (this._queue || Promise.resolve()).then(run, run);
     return this._queue;
   }
 
-  async _loadGuideOnce(periodHours = 24) {
-    const cacheFile = this.cacheDir ? path.join(this.cacheDir, 'epg_provider.json') : null;
+  // One cache file per portal: channel ids overlap between portals, so a shared
+  // file would show one portal's guide against another's channels.
+  _cacheFile() {
+    if (!this.cacheDir) return null;
+    const portal = this.client?.getBasePath?.() || '';
+    const hash = crypto.createHash('sha1').update(portal).digest('hex').slice(0, 12);
+    return path.join(this.cacheDir, `epg_${hash}.json`);
+  }
+
+  async _loadGuideOnce(periodHours, refresh) {
+    const cacheFile = this._cacheFile();
     const now = Date.now();
+    const ttl = this._cacheHours * 3600 * 1000;
 
-    // Return in-memory cached data if still valid
-    if (this._useCache && this._epgData && now < this._cacheExpiry) {
-      log.info(TAG, 'using cached EPG');
-      return this._epgData;
-    }
-
-    // Try loading from disk cache (async — does not block the event loop)
-    if (this._useCache && cacheFile) {
-      try {
-        const stat = await fs.promises.stat(cacheFile);
-        const ageMs = now - stat.mtimeMs;
-        if (ageMs < this._cacheHours * 3600 * 1000) {
-          const raw    = await fs.promises.readFile(cacheFile, 'utf8');
-          const parsed = JSON.parse(raw);
-          if (parsed?.js?.data) {
-            this._epgData    = parsed.js.data;
-            this._cacheExpiry = stat.mtimeMs + this._cacheHours * 3600 * 1000;
+    if (!refresh) {
+      // A cached guide only counts if it spans at least the requested window.
+      if (this._epgData && now < this._cacheExpiry && this._period >= periodHours) {
+        log.info(TAG, 'using cached EPG');
+        return this._epgData;
+      }
+      if (cacheFile) {
+        try {
+          const { fetchedAt, period, data } = JSON.parse(await fs.promises.readFile(cacheFile, 'utf8'));
+          if (data && now - fetchedAt < ttl && period >= periodHours) {
+            this._epgData     = data;
+            this._period      = period;
+            this._cacheExpiry = fetchedAt + ttl;
             log.info(TAG, 'loaded EPG from disk cache');
             return this._epgData;
           }
+        } catch (_) {
+          // Cache miss — fetch fresh
         }
-      } catch (_) {
-        // Cache miss — fetch fresh
       }
     }
 
     log.info(TAG, `fetching EPG (period=${periodHours}h)`);
-    const data = await this.client.itvGetEPGInfo(periodHours);
+    const resp = await this.client.itvGetEPGInfo(periodHours);
+    if (!resp?.js?.data) throw new Error('get_epg_info returned no data');
 
-    if (!data?.js?.data) {
-      throw new Error('get_epg_info returned no data');
-    }
+    this._epgData     = resp.js.data;
+    this._period      = periodHours;
+    this._cacheExpiry = now + ttl;
 
-    this._epgData    = data.js.data;
-    this._cacheExpiry = now + this._cacheHours * 3600 * 1000;
-
-    // Persist to disk (async)
-    if (this._useCache && cacheFile) {
+    if (cacheFile) {
       try {
         await fs.promises.mkdir(path.dirname(cacheFile), { recursive: true });
-        await fs.promises.writeFile(cacheFile, JSON.stringify(data), 'utf8');
+        await fs.promises.writeFile(cacheFile,
+          JSON.stringify({ fetchedAt: now, period: periodHours, data: this._epgData }), 'utf8');
       } catch (e) {
         log.warn(TAG, `failed to write EPG cache: ${e.message}`);
       }
     }
-
     return this._epgData;
   }
 
@@ -127,11 +129,6 @@ class GuideManager {
     }
 
     return events;
-  }
-
-  clearCache() {
-    this._epgData = null;
-    this._cacheExpiry = 0;
   }
 }
 

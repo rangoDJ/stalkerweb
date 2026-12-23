@@ -12,8 +12,12 @@
 'use strict';
 
 const express = require('express');
+const { withKey } = require('../middleware/access');
 const log = require('../logger');
 const TAG = 'm3u';
+
+// Portal-supplied text must not break out of its attribute or line.
+const attr = (s) => String(s ?? '').replace(/[\r\n]+/g, ' ').replace(/"/g, "'");
 
 module.exports = function m3uModule(appState, logoManager) {
   const router = express.Router();
@@ -46,12 +50,12 @@ module.exports = function m3uModule(appState, logoManager) {
                   || ch.iconPath
                   || (logoManager ? logoManager.resolveDbLogo(ch.name) : '')
                   || '';
-      const name   = ch.name.replace(/,/g, ' '); // commas break the EXTINF line
+      const name   = attr(ch.name).replace(/,/g, ' '); // commas break the EXTINF line
       const chno   = ch.number > 0 ? ` tvg-chno="${ch.number}"` : '';
 
       lines.push(
-        `#EXTINF:-1 tvg-id="${ch.uniqueId}"${chno} tvg-name="${name}" tvg-logo="${logo}" group-title="${group}",${name}`,
-        `${base}/proxy/stream/${ch.uniqueId}`
+        `#EXTINF:-1 tvg-id="${ch.uniqueId}"${chno} tvg-name="${name}" tvg-logo="${attr(logo)}" group-title="${attr(group)}",${name}`,
+        `${base}${withKey(`/proxy/stream/${ch.uniqueId}`)}`
       );
     }
 

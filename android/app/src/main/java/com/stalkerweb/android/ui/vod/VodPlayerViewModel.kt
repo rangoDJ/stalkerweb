@@ -51,6 +51,8 @@ class VodPlayerViewModel(
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var pendingPlay: (() -> Unit)? = null
     private var started = false
+    private var lastPlayed: Pair<String, String>? = null
+    private var resumePositionMs = 0L
 
     // Kept so a follow-up episode can be resolved without re-navigating.
     private var videoId = ""
@@ -83,20 +85,7 @@ class VodPlayerViewModel(
             viewModelScope.launch { _episodes.value = repository.getVodEpisodes(videoId, seasonId) }
         }
 
-        val token  = SessionToken(getApplication(), ComponentName(getApplication(), PlaybackService::class.java))
-        val future = MediaController.Builder(getApplication(), token).buildAsync()
-        controllerFuture = future
-        future.addListener({
-            val controller = runCatching { future.get() }
-                .onFailure { android.util.Log.e("VodPlayerVM", "controller connect failed", it) }
-                .getOrNull()
-            if (controller != null) {
-                controller.addListener(playbackListener)
-                _player.value = controller
-                pendingPlay?.invoke()
-                pendingPlay = null
-            }
-        }, MoreExecutors.directExecutor())
+        connectPlayer()
 
         viewModelScope.launch {
             runCatching {
@@ -111,7 +100,45 @@ class VodPlayerViewModel(
         }
     }
 
-    private fun startPlayback(url: String, title: String) {
+    /** Connects to PlaybackService, then runs [pendingPlay] if one is waiting. */
+    private fun connectPlayer() {
+        val token  = SessionToken(getApplication(), ComponentName(getApplication(), PlaybackService::class.java))
+        val future = MediaController.Builder(getApplication(), token).buildAsync()
+        controllerFuture = future
+        future.addListener({
+            val controller = runCatching { future.get() }
+                .onFailure { android.util.Log.e("VodPlayerVM", "controller connect failed", it) }
+                .getOrNull()
+            if (controller != null) {
+                controller.addListener(playbackListener)
+                _player.value = controller
+                pendingPlay?.invoke()
+                pendingPlay = null
+            }
+        }, MoreExecutors.directExecutor())
+    }
+
+    /** Called as the app is backgrounded, just before the service clears the player. */
+    fun rememberPosition() {
+        val p = _player.value ?: return
+        if (p.mediaItemCount > 0) resumePositionMs = p.currentPosition
+    }
+
+    fun resumeAfterBackground() {
+        val p = _player.value ?: return
+        val (url, title) = lastPlayed ?: return
+        if ((p as? MediaController)?.isConnected == false) {
+            // The service was destroyed meanwhile — reconnect, then carry on.
+            _player.value = null
+            pendingPlay = { startPlayback(url, title, resumePositionMs) }
+            connectPlayer()
+        } else if (p.mediaItemCount == 0) {
+            startPlayback(url, title, resumePositionMs)
+        }
+    }
+
+    private fun startPlayback(url: String, title: String, positionMs: Long = 0L) {
+        lastPlayed = url to title
         val p = _player.value ?: return
         _showEpisodePicker.value = false
         val builder = MediaItem.Builder()
@@ -121,7 +148,7 @@ class VodPlayerViewModel(
             builder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
         runCatching {
-            p.setMediaItem(builder.build())
+            p.setMediaItem(builder.build(), positionMs)
             p.prepare()
             p.playWhenReady = true
         }.onFailure { e ->

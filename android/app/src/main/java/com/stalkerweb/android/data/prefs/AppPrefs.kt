@@ -19,6 +19,11 @@ class AppPrefs(context: Context) {
         get() = prefs.getString(KEY_SERVER_URL, null)
         set(value) = prefs.edit().putString(KEY_SERVER_URL, value).apply()
 
+    /** The server's APP_PASSWORD; blank when it doesn't use one. */
+    var serverPassword: String
+        get() = prefs.getString(KEY_SERVER_PASSWORD, null).orEmpty()
+        set(value) = prefs.edit().putString(KEY_SERVER_PASSWORD, value).apply()
+
     // ── Watch history ─────────────────────────────────────────────────────────
 
     fun pushWatchedChannel(uniqueId: String, name: String, logoUrl: String?) {
@@ -179,6 +184,7 @@ class AppPrefs(context: Context) {
 
     companion object {
         private const val KEY_SERVER_URL      = "server_url"
+        private const val KEY_SERVER_PASSWORD = "server_password"
         private const val KEY_WATCH_HISTORY   = "watch_history"
         private const val KEY_OVERRIDE_PREFIX = "stream_override_"
         private const val KEY_CHANNEL_CACHE   = "channel_cache"

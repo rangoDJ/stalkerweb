@@ -6,8 +6,10 @@ plugins {
 // Version is injected by CI as -PversionName=X.Y.Z; falls back to default for local builds.
 val appVersionName: String = (project.findProperty("versionName") as String?) ?: "0.1.1"
 val versionParts = appVersionName.split(".").map { it.toIntOrNull() ?: 0 }
-val appVersionCode = (versionParts.getOrElse(0) { 0 } * 10_000) +
-                     (versionParts.getOrElse(1) { 0 } * 100) +
+// Room for 10 000 patch releases per minor: CI bumps the patch on every push, and
+// with only two digits 0.4.0 would have sorted below 0.3.101.
+val appVersionCode = (versionParts.getOrElse(0) { 0 } * 1_000_000) +
+                     (versionParts.getOrElse(1) { 0 } * 10_000) +
                      (versionParts.getOrElse(2) { 0 })
 
 android {

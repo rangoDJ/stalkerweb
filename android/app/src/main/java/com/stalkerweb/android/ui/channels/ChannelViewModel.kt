@@ -7,8 +7,11 @@ import com.stalkerweb.android.data.api.Group
 import com.stalkerweb.android.data.api.NowNextEntry
 import com.stalkerweb.android.data.prefs.WatchedChannel
 import com.stalkerweb.android.data.repository.ChannelRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -59,6 +62,8 @@ class ChannelViewModel(private val repository: ChannelRepository) : ViewModel() 
     private val _state = MutableStateFlow(ChannelUiState())
     val state: StateFlow<ChannelUiState> = _state.asStateFlow()
 
+    private var loadJob: Job? = null
+
     init {
         if (repository.getServerUrl() != null) load()
     }
@@ -92,7 +97,8 @@ class ChannelViewModel(private val repository: ChannelRepository) : ViewModel() 
             channels       = if (_state.value.channels.isEmpty()) cached else _state.value.channels,
             logoMap        = if (_state.value.logoMap.isEmpty()) cachedLogos else _state.value.logoMap,
         )
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             runCatching {
                 // coroutineScope is load-bearing: a failing `async` propagates to
                 // its parent job immediately, so catching only at `await()` still
@@ -102,7 +108,7 @@ class ChannelViewModel(private val repository: ChannelRepository) : ViewModel() 
                 // which is what turns a portal-not-connected 503 into the empty
                 // state below rather than a crash on launch.
                 coroutineScope {
-                    val channels = async { repository.getChannels() }
+                    val channels = async { repository.getChannelList() }
                     val logos    = async { repository.getLogoMap() }
                     val favs     = async { repository.getFavoriteIds() }
                     val groups   = async { repository.getGroups() }
@@ -111,16 +117,22 @@ class ChannelViewModel(private val repository: ChannelRepository) : ViewModel() 
                     data to grps
                 }
             }.onSuccess { (triple, groups) ->
-                val (channels, logos, favs) = triple
+                val (list, logos, favs) = triple
+                // Mid-load the server may have fewer channels than are on screen.
+                val channels = if (list.loading && list.channels.size < _state.value.channels.size)
+                    _state.value.channels else list.channels
                 _state.value = _state.value.copy(
                     channels           = channels,
                     logoMap            = logos,
                     favoriteIds        = favs,
                     groups             = groups,
-                    loading            = false,
+                    loading            = list.loading && channels.isEmpty(),
                     portalNotConnected = false,
                 )
+                if (list.loading) awaitFullList()
             }.onFailure { e ->
+                // A newer load() replaced this one.
+                if (e is CancellationException) throw e
                 // Backend returns 503 when no portal is connected — point the user
                 // at the Portal screen instead of a dead-end "Retry" error.
                 val notConnected = e is HttpException && e.code() == 503
@@ -144,6 +156,35 @@ class ChannelViewModel(private val repository: ChannelRepository) : ViewModel() 
             val nowNext = repository.getNowNext()
             if (nowNext.isNotEmpty()) _state.value = _state.value.copy(nowNext = nowNext)
         }
+    }
+
+    /** Polls until the server has the whole channel list, showing it as it grows. */
+    private suspend fun awaitFullList() {
+        repeat(MAX_LOAD_POLLS) {
+            delay(LOAD_POLL_MS)
+            val list = try {
+                repository.getChannelList()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@repeat // transient — try again on the next round
+            }
+            if (!list.loading) {
+                // Logos and groups are derived from the channel list, so refresh them too.
+                val logos  = repository.getLogoMap()
+                val groups = repository.getGroups()
+                _state.value = _state.value.copy(
+                    channels = list.channels, logoMap = logos, groups = groups, loading = false,
+                )
+                val nowNext = repository.getNowNext()
+                if (nowNext.isNotEmpty()) _state.value = _state.value.copy(nowNext = nowNext)
+                return
+            }
+            if (list.channels.size > _state.value.channels.size) {
+                _state.value = _state.value.copy(channels = list.channels, loading = false)
+            }
+        }
+        _state.value = _state.value.copy(loading = false)
     }
 
     /** Re-read history from prefs — called from MainActivity.onResume so the row
@@ -175,5 +216,10 @@ class ChannelViewModel(private val repository: ChannelRepository) : ViewModel() 
                 )
             }
         }
+    }
+
+    private companion object {
+        const val LOAD_POLL_MS   = 1_500L
+        const val MAX_LOAD_POLLS = 120 // about 3 minutes
     }
 }

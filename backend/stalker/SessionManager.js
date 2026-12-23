@@ -36,7 +36,7 @@ class SessionManager {
     // new token to disk so a mid-session rotation survives a restart (otherwise
     // the next boot reconnects with a stale token the portal may have retired).
     client.setTokenChangedCallback?.((newToken, prevToken) => {
-      log.info(TAG, `token rotated: ${prevToken || '(none)'} → ${newToken}`);
+      log.info(TAG, `token ${prevToken ? 'rotated' : 'received'}`);
       this.client.updateTokenCookie(newToken);
       if (this._tokenPersistCb) {
         try { this._tokenPersistCb(newToken); } catch (e) { log.warn(TAG, `token persist failed: ${e.message}`); }
@@ -69,7 +69,7 @@ class SessionManager {
     if (sig && typeof sig === 'string' && sig.trim()) {
       const clean = sig.trim();
       if (clean !== this.identity.portal_signature) {
-        log.info(TAG, `portal_signature received: ${clean}`);
+        log.info(TAG, 'portal_signature received');
         this.identity.portal_signature = clean;
         this.client.setIdentity(this.identity);
       }
@@ -189,6 +189,8 @@ class SessionManager {
     }
 
     this.isAuthenticating = false;
+    // Disconnected while the portal was still answering: don't restart timers.
+    if (this._destroyed) { this.authenticated = false; return; }
     if (this._statusCallback) this._statusCallback('ok');
     this._startWatchdog();
     this._startAuthChecker();
@@ -231,6 +233,7 @@ class SessionManager {
   }
 
   destroy() {
+    this._destroyed = true;
     if (this._authTimer) {
       clearInterval(this._authTimer);
       this._authTimer = null;
