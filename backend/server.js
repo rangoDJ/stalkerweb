@@ -38,6 +38,8 @@ app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' }, contentS
 // need them. Media routes under /proxy set their own (Chromecast requires it).
 app.use(sameSiteWrites);
 app.use(accessControl);
+// A whole season is queued in one request, which outgrows the default 100kb.
+app.use('/api/downloads', express.json({ limit: '5mb' }));
 app.use(express.json());
 
 // ── Shared application state (single active session) ──────────────────────
@@ -142,7 +144,7 @@ function destroySession() {
 appState.idleTimeoutMs   = IDLE_TIMEOUT_MS;
 appState.lastActivityAt  = null;
 appState._idleTimer      = null;
-appState.activeStreams   = 0;      // open proxy stream connections (playback in progress)
+appState.activeStreams   = 0;      // open proxy streams + running downloads
 appState._reconnecting   = null;   // serialise concurrent auto-reconnects
 appState.connectPortal   = connectPortal;
 
@@ -152,26 +154,32 @@ appState.touchActivity = function touchActivity() {
   appState._idleTimer = setTimeout(destroySession, IDLE_TIMEOUT_MS);
 };
 
+// Keep the portal session alive while work that needs it is running. Touches
+// immediately, then every 60s until the returned release function is called.
+const STREAM_HEARTBEAT_MS = 60 * 1000;
+appState.holdSession = function holdSession() {
+  appState.activeStreams++;
+  appState.touchActivity();
+  const hb = setInterval(() => appState.touchActivity(), STREAM_HEARTBEAT_MS);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    clearInterval(hb);
+    appState.activeStreams = Math.max(0, appState.activeStreams - 1);
+    appState.touchActivity();
+  };
+};
+
 // Attach a heartbeat to a long-lived proxy response so the idle-disconnect timer
 // keeps resetting for as long as playback is actually flowing — independent of
 // the player (web, Kodi, Jellyfin, VLC). Touches immediately, then every 60s
 // while the connection is open, and once more on close so the 30-min grace
 // window starts from the moment the last viewer leaves.
-const STREAM_HEARTBEAT_MS = 60 * 1000;
 appState.attachStreamHeartbeat = function attachStreamHeartbeat(req, res) {
-  appState.activeStreams++;
-  appState.touchActivity();
-  const hb = setInterval(() => appState.touchActivity(), STREAM_HEARTBEAT_MS);
-  let ended = false;
-  const end = () => {
-    if (ended) return;
-    ended = true;
-    clearInterval(hb);
-    appState.activeStreams = Math.max(0, appState.activeStreams - 1);
-    appState.touchActivity();
-  };
-  res.on('close', end);
-  res.on('finish', end);
+  const release = appState.holdSession();
+  res.on('close', release);
+  res.on('finish', release);
 };
 
 // ── Periodic state summary ─────────────────────────────────────────────────
