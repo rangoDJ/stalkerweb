@@ -111,6 +111,9 @@ class DownloadManager extends EventEmitter {
     const controller = new AbortController();
     this._controllers.set(id, controller);
     let tmpPath = null;
+    // A long queue outlasts the idle timeout. Without this the session is torn
+    // down mid-season and every remaining episode fails.
+    const releaseSession = this.appState.holdSession?.();
 
     try {
       const { vodManager, client } = this.appState;
@@ -184,6 +187,7 @@ class DownloadManager extends EventEmitter {
       if (tmpPath) {
         try { fs.unlinkSync(tmpPath); } catch { /* best effort */ }
       }
+      releaseSession?.();
       this._controllers.delete(id);
       this._activeId = null;
       if (job.status === 'canceled') this._jobs.delete(id); // canceled = removed, not kept around
