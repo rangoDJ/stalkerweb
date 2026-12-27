@@ -1,5 +1,7 @@
 # ── Stage 1: Build frontend ───────────────────────────────────────────────────
-FROM node:22-alpine AS frontend-builder
+# Runs natively on the build machine: the output is the same for every platform,
+# and Node can crash or hang under QEMU when emulating arm64.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend-builder
 
 WORKDIR /build/frontend
 COPY frontend/package*.json ./
