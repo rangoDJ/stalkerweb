@@ -94,6 +94,15 @@ module.exports = function favoritesModule(favoritesManager, appState) {
     res.json({ success: true, group });
   });
 
+  // PUT /api/favorites/groups/order  { order: string[] }
+  // Must be registered before /groups/:id, which would otherwise match "order".
+  router.put('/groups/order', (req, res) => {
+    const { order } = req.body;
+    if (!Array.isArray(order)) return res.status(400).json({ error: 'order array required' });
+    favoritesManager.reorderGroups(order);
+    res.json({ success: true });
+  });
+
   // PUT /api/favorites/groups/:id  { name }
   router.put('/groups/:id', (req, res) => {
     const { name } = req.body;
@@ -122,14 +131,6 @@ module.exports = function favoritesModule(favoritesManager, appState) {
     const { order } = req.body;
     if (!Array.isArray(order)) return res.status(400).json({ error: 'order array required' });
     favoritesManager.reorderChannels(order);
-    res.json({ success: true });
-  });
-
-  // PUT /api/favorites/groups/order  { order: string[] }
-  router.put('/groups/order', (req, res) => {
-    const { order } = req.body;
-    if (!Array.isArray(order)) return res.status(400).json({ error: 'order array required' });
-    favoritesManager.reorderGroups(order);
     res.json({ success: true });
   });
 

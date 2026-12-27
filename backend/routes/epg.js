@@ -8,6 +8,9 @@ const express = require('express');
 const router = express.Router();
 const sessionMiddleware = require('../middleware/session');
 
+// Hours of guide data, clamped to a week.
+const parsePeriod = (v) => Math.min(Math.max(parseInt(v, 10) || 24, 1), 168);
+
 module.exports = function epgRoutes(appState) {
   const guard = sessionMiddleware(appState);
 
@@ -15,7 +18,7 @@ module.exports = function epgRoutes(appState) {
   router.get('/now', guard, async (req, res) => {
     const { guideManager, channelManager } = appState;
     try {
-      await guideManager.loadGuide(3); // 3 h covers now + next
+      await guideManager.loadGuide(8); // now + next for the 4 h the guide stays cached
     } catch (_) {
       return res.json({}); // EPG unavailable
     }
@@ -39,13 +42,11 @@ module.exports = function epgRoutes(appState) {
   // GET /api/epg?period=<hours>&refresh=1
   router.get('/', guard, async (req, res) => {
     const { guideManager, channelManager } = appState;
-    const period = parseInt(req.query.period, 10) || 24;
+    const period = parsePeriod(req.query.period);
     const refresh = req.query.refresh === '1';
 
-    if (refresh) guideManager.clearCache();
-
     try {
-      await guideManager.loadGuide(period);
+      await guideManager.loadGuide(period, { refresh });
     } catch (_) {
       return res.json({ period, channelCount: 0, epg: {} }); // EPG unavailable
     }
@@ -65,7 +66,7 @@ module.exports = function epgRoutes(appState) {
   router.get('/:channelId', guard, async (req, res) => {
     const { guideManager, channelManager } = appState;
     const uniqueId = parseInt(req.params.channelId, 10);
-    const period = parseInt(req.query.period, 10) || 24;
+    const period = parsePeriod(req.query.period);
 
     const channel = channelManager.getChannel(uniqueId);
     if (!channel) return res.status(404).json({ error: 'Channel not found' });

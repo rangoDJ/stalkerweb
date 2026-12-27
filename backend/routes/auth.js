@@ -16,15 +16,20 @@ const VodManager     = require('../stalker/VodManager');
 const { createIdentity } = require('../stalker/identity');
 const { DEVICE_PROFILE } = require('../stalker/deviceProfile');
 const CacheManager = require('../cache/CacheManager');
+const { setPortal } = require('../lib/outbound');
+const { mediaKey } = require('../middleware/access');
 const log = require('../logger');
-const rateLimit = require('express-rate-limit');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const { connectRules } = require('../middleware/validate');
 const TAG = 'auth';
 
-// Rate limiters
+// Rate limiters. Keyed on the socket address because X-Forwarded-For can be
+// forged; behind a reverse proxy all clients therefore share one allowance.
+const keyGenerator = (req) => ipKeyGenerator(req.socket.remoteAddress || '');
 const connectLimiter = rateLimit({
   windowMs: 60_000,
   max: 5,
+  keyGenerator,
   message: { error: 'Too many connect attempts. Try again in 1 minute.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -33,6 +38,7 @@ const connectLimiter = rateLimit({
 const reconnectLimiter = rateLimit({
   windowMs: 60_000,
   max: 10,
+  keyGenerator,
   message: { error: 'Too many reconnect attempts. Try again in 1 minute.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -73,31 +79,22 @@ module.exports = function authModule(appState, config) {
     const portalUrl = normalizePortal(portal);
     log.info(TAG, `connectPortal: portal=${portalUrl} mac=${mac} timezone=${timezone || 'Europe/London'}`);
 
-    // Tear down existing session
-    if (appState.sessionManager) {
-      log.info(TAG, 'tearing down existing session');
-      appState.sessionManager.destroy();
-      appState.sessionManager = null;
-      appState.client = null;
-      appState.channelManager = null;
-      appState.guideManager = null;
-      appState.vodManager = null;
-      appState.identity = null;
-    }
-
     // Resolve token: prefer the stalker_HASH entry saved for this portal over
     // any token passed in the request body — the saved one is the most recent.
     const savedToken = cache.getToken(portalUrl);
     const resolvedToken = savedToken || token || '';
-    log.info(TAG, `token resolution: passed=${token || '(none)'}  saved=${savedToken || '(none)'}  using=${resolvedToken || '(none)'}`);
+    log.info(TAG, `token: ${savedToken ? 'saved' : token ? 'from request' : 'none'}`);
 
     // Resolve portal_signature: user-entered value wins, then saved config value.
     const existing = cache.load() || {};
-    const savedPortalSig = existing.portal_signature || '';
+    const samePortal = !!existing.portal && normalizePortal(existing.portal) === portalUrl;
+    const savedPortalSig = samePortal ? existing.portal_signature || '' : '';
     const resolvedPortalSig = (portal_signature || '').trim() || savedPortalSig;
-    if (resolvedPortalSig) {
-      log.info(TAG, `portal_signature: entered=${portal_signature || '(none)'}  saved=${savedPortalSig || '(none)'}  using=${resolvedPortalSig}`);
-    }
+
+    // The setup form isn't given the saved password back, so a blank one means
+    // "unchanged" when it is the same account.
+    const sameAccount = samePortal && existing.mac === mac && (existing.login || '') === (login || '');
+    const resolvedPassword = password || (sameAccount ? existing.password : '') || '';
 
     const identity = createIdentity({
       mac,
@@ -109,7 +106,7 @@ module.exports = function authModule(appState, config) {
       // disagrees). A fresh connect with no token stays not_valid=1.
       valid_token: !!resolvedToken,
       login: login || '',
-      password: password || '',
+      password: resolvedPassword,
       serial_number: serial_number || '0000000000000',
       device_id: device_id || '',
       device_id2: device_id2 || '',
@@ -146,28 +143,39 @@ module.exports = function authModule(appState, config) {
     const guideManager   = new GuideManager(client, `${config.dataDir}/cache`);
     const vodManager     = new VodManager(client);
 
-    // Persist config before auth so settings survive a failed attempt or restart.
-    // Spread existing config first so stalker_HASH token entries are preserved.
     const configToSave = {
-      ...existing,
       portal: portalUrl, mac,
       timezone: timezone || 'Europe/London',
       lang: lang || 'en',
       login: login || '',
+      password: resolvedPassword,
       serial_number: serial_number || '0000000000000',
       device_id: device_id || '',
       device_id2: device_id2 || '',
       send_device_id: send_device_id !== false,
       send_device_id2: send_device_id2 !== false,
       signature: signature || '',
+      portal_signature: resolvedPortalSig,
       connection_timeout: connection_timeout || 10,
       token: resolvedToken,
     };
-    cache.save(configToSave);
+    // Re-read on save: settings and rotated tokens live in the same file and may
+    // have changed while we were connecting.
+    const saveConfig = () => cache.save({ ...(cache.load() || {}), ...configToSave });
+
+    // First-ever setup is kept even if it fails, so it can be corrected later.
+    // After that, a failed attempt must not replace a config that works.
+    if (!existing.portal) saveConfig();
 
     log.info(TAG, 'authenticating…');
     await sessionManager.authenticate();
-    log.info(TAG, `authenticated ✓  token=${identity.token}`);
+    log.info(TAG, 'authenticated ✓');
+
+    // Only now replace the previous session — a failed connect leaves it alone.
+    appState.sessionManager?.destroy();
+    configToSave.token = identity.token || resolvedToken;
+    saveConfig();
+    await setPortal(client.getBasePath());
 
     // Persist token under stalker_HASH (STBEmu-compatible) and legacy field.
     if (identity.token) {
@@ -241,6 +249,8 @@ module.exports = function authModule(appState, config) {
       profile: connected ? appState.sessionManager.getProfile() : null,
       token: connected ? appState.identity?.token : null,
       device: DEVICE_PROFILE,
+      // Lets the web UI show M3U/XMLTV links that work when a password is set.
+      mediaKey: mediaKey || null,
       watchdog: watchdog ? { lastPingAt: watchdog.lastPingAt, pingCount: watchdog.pingCount } : null,
       lastActivityAt: appState.lastActivityAt || null,
       idleTimeoutMs: appState.idleTimeoutMs || null,
@@ -251,7 +261,7 @@ module.exports = function authModule(appState, config) {
   // Persist portal config fields WITHOUT initiating a connection.
   router.put('/config', (req, res) => {
     const existing = cache.load() || {};
-    const allowed = ['portal', 'mac', 'timezone', 'lang', 'login',
+    const allowed = ['portal', 'mac', 'timezone', 'lang', 'login', 'password',
                      'serial_number', 'device_id', 'device_id2',
                      'send_device_id', 'send_device_id2',
                      'signature', 'connection_timeout'];
@@ -316,6 +326,7 @@ module.exports = function authModule(appState, config) {
     }
     try {
       const result = await connectPortal(saved);
+      appState.touchActivity?.();
       res.json({ success: true, ...result });
     } catch (err) {
       log.error(TAG, `reconnect failed: ${err.message}`);

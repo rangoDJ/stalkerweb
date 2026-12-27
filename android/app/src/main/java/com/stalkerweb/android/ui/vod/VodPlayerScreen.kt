@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -52,6 +54,20 @@ fun VodPlayerScreen(
     DisposableEffect(Unit) {
         viewModel.init(videoId, cmd, series, seasonId, episodeId, title)
         onDispose { }
+    }
+
+    // PlaybackService stops and clears the player once the app is backgrounded, so
+    // coming back needs an explicit restart or the screen stays on a spinner.
+    var wasStopped by remember { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        wasStopped = true
+        viewModel.rememberPosition()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        if (wasStopped) {
+            wasStopped = false
+            viewModel.resumeAfterBackground()
+        }
     }
 
     // Keep the screen awake while this fullscreen player is open so the device's

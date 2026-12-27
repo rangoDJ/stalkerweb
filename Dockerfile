@@ -1,5 +1,5 @@
 # ── Stage 1: Build frontend ───────────────────────────────────────────────────
-FROM node:20-alpine AS frontend-builder
+FROM node:22-alpine AS frontend-builder
 
 WORKDIR /build/frontend
 COPY frontend/package*.json ./
@@ -8,13 +8,14 @@ COPY frontend/ ./
 RUN npm run build
 
 # ── Stage 2: Production image ─────────────────────────────────────────────────
-FROM node:20-alpine
+FROM node:22-alpine
 
 WORKDIR /app
 
 # FFmpeg: required for server-side remux/transcode of UDP/RTP/RTSP channels.
 # Ships with ffprobe (used for codec detection) and all necessary demuxers/muxers.
-RUN apk add --no-cache ffmpeg
+# su-exec lets the entrypoint drop root after fixing volume ownership.
+RUN apk add --no-cache ffmpeg su-exec
 
 # Backend dependencies
 COPY backend/package*.json ./backend/
@@ -43,4 +44,7 @@ ENV NODE_ENV=production \
 
 EXPOSE 8983
 
+COPY docker-entrypoint.sh /usr/local/bin/
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["node", "backend/server.js"]

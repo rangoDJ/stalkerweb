@@ -16,7 +16,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import retrofit2.HttpException
 import com.stalkerweb.android.data.repository.ChannelRepository
 import com.stalkerweb.android.ui.utils.rememberIsTV
 import kotlinx.coroutines.launch
@@ -45,6 +47,7 @@ fun SetupScreen(
     val (initHost, initPort) = remember { parseUrl(repository.getServerUrl() ?: "") }
     var host    by remember { mutableStateOf(initHost) }
     var port    by remember { mutableStateOf(initPort) }
+    var password by remember { mutableStateOf(repository.getServerPassword()) }
     var testing by remember { mutableStateOf(false) }
     var error   by remember { mutableStateOf<String?>(null) }
     val scope   = rememberCoroutineScope()
@@ -80,14 +83,18 @@ fun SetupScreen(
             runCatching {
                 // Test first; only persist the URL once it actually connects so a
                 // failed/abandoned edit never leaves the app on a broken server.
-                repository.testServerUrl(fullUrl)
+                repository.testServerUrl(fullUrl, password)
             }.onSuccess {
                 testing = false
-                repository.setServerUrl(fullUrl)
+                repository.setServerUrl(fullUrl, password)
                 onConnected()
             }.onFailure { e ->
                 testing = false
-                error = "Cannot reach server: ${e.message}"
+                error = when ((e as? HttpException)?.code()) {
+                    401  -> "This server needs a password, or the password is wrong."
+                    429  -> "Too many wrong passwords. Try again in 1 minute."
+                    else -> "Cannot reach server: ${e.message}"
+                }
             }
         }
     }
@@ -152,11 +159,28 @@ fun SetupScreen(
                 value = port,
                 onValueChange = { port = it.filter(Char::isDigit); error = null },
                 label = { Text("Port") },
-                placeholder = { Text("3000") },
+                placeholder = { Text("8983") },
                 singleLine = true,
                 isError = error != null,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Next,
+                ),
+                keyboardActions = KeyboardActions(onNext = { focus.moveFocus(FocusDirection.Down) }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it; error = null },
+                label = { Text("Password (if set on the server)") },
+                singleLine = true,
+                isError = error != null,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
                     imeAction = ImeAction.Go,
                 ),
                 keyboardActions = KeyboardActions(onGo = { tryConnect() }),

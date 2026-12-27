@@ -2,6 +2,7 @@ package com.stalkerweb.android.data.api
 
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import okhttp3.Credentials
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -93,12 +94,25 @@ interface StalkerApi {
     ): VodStreamResponse
 
     companion object {
-        fun create(baseUrl: String): StalkerApi {
+        fun create(baseUrl: String, password: String = ""): StalkerApi {
             val moshi = Moshi.Builder()
                 .addLast(KotlinJsonAdapterFactory())
                 .build()
 
             val client = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val request = if (password.isEmpty()) chain.request()
+                    else chain.request().newBuilder()
+                        .header("Authorization", Credentials.basic("app", password, Charsets.UTF_8))
+                        .build()
+                    // The server talks to the portal (several round-trips, each with
+                    // its own timeout) before answering these, so allow longer.
+                    val path = request.url.encodedPath
+                    val slow = path.endsWith("/auth/connect") || path.endsWith("/auth/reconnect") ||
+                        path.contains("/api/stream/") || path.endsWith("/vod/stream")
+                    if (slow) chain.withReadTimeout(90, TimeUnit.SECONDS).proceed(request)
+                    else chain.proceed(request)
+                }
                 .addInterceptor(HttpLoggingInterceptor().apply {
                     level = HttpLoggingInterceptor.Level.BASIC
                 })

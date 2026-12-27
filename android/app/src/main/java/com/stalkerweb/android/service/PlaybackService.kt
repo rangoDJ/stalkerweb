@@ -1,13 +1,19 @@
 package com.stalkerweb.android.service
 
 import android.content.Intent
+import androidx.annotation.OptIn
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
+@OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
@@ -34,7 +40,14 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val player = ExoPlayer.Builder(this).build()
+        // The server may probe a stream for several seconds before its first byte,
+        // and can redirect from http to an https CDN; the defaults allow neither.
+        val http = DefaultHttpDataSource.Factory()
+            .setReadTimeoutMs(45_000)
+            .setAllowCrossProtocolRedirects(true)
+        val player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http)))
+            .build()
         mediaSession = MediaSession.Builder(this, player).build()
         ProcessLifecycleOwner.get().lifecycle.addObserver(appLifecycleObserver)
     }

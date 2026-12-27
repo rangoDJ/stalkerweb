@@ -30,4 +30,14 @@ export default [
       'no-empty': ['warn', { allowEmptyCatch: true }],
     },
   },
+  {
+    files: ['tests/**'],
+    languageOptions: {
+      sourceType: 'module',
+      globals: {
+        Buffer: 'readonly', URL: 'readonly', fetch: 'readonly',
+        process: 'readonly', setTimeout: 'readonly',
+      },
+    },
+  },
 ]

@@ -14,10 +14,9 @@
 
 const express = require('express');
 const axios = require('axios');
-const http  = require('http');
-const https = require('https');
 const crypto = require('crypto');
 const log = require('../logger');
+const { GuardedHttpAgent, GuardedHttpsAgent, assertAllowedUrl } = require('../lib/outbound');
 const { channelIdRules, hlsUrlRules } = require('../middleware/validate');
 const TAG = 'proxy';
 
@@ -59,8 +58,8 @@ function getStreamClient(url) {
   const key = streamClientKey(url);
   let entry = streamClients.get(key);
   if (!entry) {
-    const httpAgent  = new http.Agent(streamAgentOpts);
-    const httpsAgent = new https.Agent(streamAgentOpts);
+    const httpAgent  = new GuardedHttpAgent(streamAgentOpts);
+    const httpsAgent = new GuardedHttpsAgent(streamAgentOpts);
     entry = {
       client: axios.create({ httpAgent, httpsAgent, maxRedirects: 5 }),
       httpAgent,
@@ -350,29 +349,6 @@ module.exports = function proxyModule(appState) {
     }
   }
 
-  // Blocks SSRF into private/loopback/link-local networks (including the
-  // 169.254.169.254 cloud metadata address) regardless of the "trusted" flag.
-  // VodManager's stream resolution has a fallback path that can echo back a
-  // caller-supplied `cmd` query param verbatim as the resolved URL — a
-  // legitimate portal/CDN stream should never point at one of these ranges,
-  // so this check is safe to apply unconditionally without breaking real
-  // playback.
-  function isPrivateOrLoopbackHost(hostname) {
-    const h = (hostname || '').toLowerCase();
-    if (!h || h === 'localhost') return true;
-    const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-    if (m) {
-      const a = parseInt(m[1], 10), b = parseInt(m[2], 10);
-      if (a === 127 || a === 10 || a === 0) return true;          // loopback / 10.0.0.0/8
-      if (a === 172 && b >= 16 && b <= 31) return true;            // 172.16.0.0/12
-      if (a === 192 && b === 168) return true;                     // 192.168.0.0/16
-      if (a === 169 && b === 254) return true;                     // link-local incl. cloud metadata
-      return false;
-    }
-    // IPv6 loopback / link-local / unique-local
-    return h === '::1' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd');
-  }
-
   function getHeadersForUrl(realUrl) {
     const { client } = appState;
     if (!client) return {};
@@ -443,8 +419,9 @@ module.exports = function proxyModule(appState) {
 
     appState.attachStreamHeartbeat?.(req, res);   // keep idle timer alive for the whole pipe
 
-    const { videoId, series = '0', seasonId = '', episodeId = '' } = req.query;
-    const cmd = req.query.cmd || '';
+    const q = (name) => (typeof req.query[name] === 'string' ? req.query[name] : '');
+    const videoId = q('videoId'), series = q('series'), seasonId = q('seasonId'), episodeId = q('episodeId');
+    const cmd = q('cmd');
     if (!videoId) return res.status(400).send('videoId is required');
 
     let streamUrl;
@@ -463,23 +440,17 @@ module.exports = function proxyModule(appState) {
 
     log.info(TAG, `VOD proxy: videoId=${videoId} → ${streamUrl.slice(0, 80)}…`);
 
-    // Resolution has a fallback path that can echo back the caller-supplied
-    // `cmd` query param verbatim (see VodManager._resolveStreamUrl "Fallback
-    // 2") — so, unlike a real create_link response, streamUrl here is not
-    // fully trustworthy. Block private/loopback/link-local targets before
-    // treating it as "trusted" below, regardless of which branch handles it.
+    // Resolution can echo back a caller-supplied URL, so refuse private targets
+    // up front. Every fetch below also goes through the guarded agents, which
+    // re-check the address actually connected to, including after redirects.
     try {
-      const resolvedHost = new URL(streamUrl).hostname;
-      if (isPrivateOrLoopbackHost(resolvedHost)) {
-        log.warn(TAG, `blocked SSRF attempt via VOD stream resolution: ${streamUrl}`);
-        return res.status(403).send('Forbidden');
-      }
-    } catch {
-      return res.status(502).send('Invalid stream URL');
+      await assertAllowedUrl(streamUrl);
+    } catch (e) {
+      log.warn(TAG, `VOD proxy: refused ${streamUrl}: ${e.message}`);
+      return res.status(e.code === 'EBLOCKED' ? 403 : 502).send(e.message);
     }
 
     // HLS playlist URL (extension-based fast path) — servePlaylist handles buffering + rewrite
-    // trusted=true: private/loopback hosts already blocked above
     if (isPlaylistUrl(streamUrl)) {
       return servePlaylist(req, res, streamUrl, true);
     }
@@ -488,7 +459,7 @@ module.exports = function proxyModule(appState) {
     // Internal links require the portal's session cookies and STB headers to access,
     // so we must proxy them. External CDN links can be redirected directly.
     const basePath = client.getBasePath();
-    const isInternal = streamUrl.startsWith(basePath) || isAllowedUrl(streamUrl, basePath);
+    const isInternal = isAllowedUrl(streamUrl, basePath);
 
     if (isInternal) {
       log.info(TAG, `VOD proxy: internal link detected, proxying stream: ${streamUrl}`);

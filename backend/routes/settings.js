@@ -6,6 +6,7 @@
 
 const express = require('express');
 const CacheManager = require('../cache/CacheManager');
+const { downloadRoots, isAllowedDownloadDir, resolveDownloadDir } = require('../lib/downloadDir');
 
 const STB_MODELS    = ['MAG200', 'MAG250', 'MAG254', 'MAG256', 'MAG270', 'MAG322', 'MAG352', 'CUSTOM'];
 const STB_FIRMWARES = ['0.2.18-r14-pub-250', '0.2.18-r19-pub-250', 'Generic'];
@@ -36,7 +37,7 @@ module.exports = function settingsModule(config) {
       stbemu_stb_model:        saved.stbemu_stb_model        ?? DEFAULTS.stbemu_stb_model,
       stbemu_custom_firmware:  saved.stbemu_custom_firmware  ?? DEFAULTS.stbemu_custom_firmware,
       stbemu_firmware:         saved.stbemu_firmware         ?? DEFAULTS.stbemu_firmware,
-      download_dir:            saved.download_dir            || config.downloadDir,
+      download_dir:            resolveDownloadDir(saved.download_dir, config),
     });
   });
 
@@ -58,6 +59,11 @@ module.exports = function settingsModule(config) {
     if (download_dir !== undefined) {
       const dir = String(download_dir).trim();
       if (!dir) return res.status(400).json({ error: 'download_dir cannot be empty' });
+      if (!isAllowedDownloadDir(dir, config)) {
+        return res.status(400).json({
+          error: `Folder must be inside: ${downloadRoots(config).join(', ')}. Add others with the DOWNLOAD_ROOTS environment variable.`,
+        });
+      }
       existing.download_dir = dir;
     }
     cache.save(existing);

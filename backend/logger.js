@@ -4,6 +4,8 @@
 // Levels: debug < info < warn < error  (default: info)
 // Colors are emitted only when stdout is a TTY (disabled in Docker/CI pipes).
 
+const redact = require('./lib/redact');
+
 const LEVELS = { debug: 0, info: 1, warn: 2, error: 3 };
 const MIN    = LEVELS[process.env.LOG_LEVEL?.toLowerCase()] ?? LEVELS.info;
 const COLOR  = process.stdout.isTTY;
@@ -62,6 +64,7 @@ function ts() {
 
 function write(level, tag, msg) {
   if (LEVELS[level] < MIN) return;
+  msg = redact(msg);
   capture(level, tag, msg);
   const line = [
     c('dim', ts()),

@@ -10,24 +10,7 @@
 
 const express = require('express');
 const sessionMiddleware = require('../middleware/session');
-
-// Blocks SSRF into private/loopback/link-local networks (including the
-// 169.254.169.254 cloud metadata address). A real channel/override logo is
-// always a public image URL, so this can't break legitimate use.
-function isPrivateOrLoopbackHost(hostname) {
-  const h = (hostname || '').toLowerCase();
-  if (!h || h === 'localhost') return true;
-  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (m) {
-    const a = parseInt(m[1], 10), b = parseInt(m[2], 10);
-    if (a === 127 || a === 10 || a === 0) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 169 && b === 254) return true;
-    return false;
-  }
-  return h === '::1' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd');
-}
+const { withKey } = require('../middleware/access');
 
 module.exports = function logosModule(logoManager, appState) {
   const router = express.Router();
@@ -58,24 +41,23 @@ module.exports = function logosModule(logoManager, appState) {
     if (!url) return res.status(400).send('url required');
 
     try {
-      let hostname;
-      try { hostname = new URL(url).hostname; } catch { return res.status(400).send('invalid url'); }
-      if (isPrivateOrLoopbackHost(hostname)) {
-        return res.status(403).send('Forbidden');
-      }
+      let target;
+      try { target = new URL(String(url)); } catch { return res.status(400).send('invalid url'); }
 
       const headers = {};
       const basePath = appState?.client?.getBasePath?.() || '';
       
-      if (basePath && url.startsWith(new URL(basePath).origin)) {
+      if (basePath && target.origin === new URL(basePath).origin) {
         const streamHeaders = appState.client.getStreamHeaders?.() || {};
         if (streamHeaders['User-Agent']) headers['User-Agent'] = streamHeaders['User-Agent'];
         if (streamHeaders['Cookie'])     headers['Cookie']     = streamHeaders['Cookie'];
       }
 
-      const filePath = await logoManager.getLogoPath(url, headers);
+      const filePath = await logoManager.getLogoPath(target.href, headers);
       if (!filePath) return res.status(404).send('Not found');
 
+      // SVGs can carry script — never let one run in our origin.
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
       res.setHeader('Cache-Control', 'public, max-age=604800, immutable'); // 7 days
       res.sendFile(filePath);
     } catch (e) {
@@ -96,7 +78,7 @@ module.exports = function logosModule(logoManager, appState) {
                 || logoManager.resolveDbLogo(ch.name)
                 || '';
       if (logo) {
-        map[String(ch.uniqueId)] = `/api/logos/render?url=${encodeURIComponent(logo)}`;
+        map[String(ch.uniqueId)] = withKey(`/api/logos/render?url=${encodeURIComponent(logo)}`);
       }
     }
     res.json(map);

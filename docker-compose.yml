@@ -17,6 +17,16 @@ services:
       # Container-side path — must match the mount target above. No need to
       # change this; change DOWNLOADS_HOST_PATH instead.
       - DOWNLOAD_DIR=/app/downloads
+      # Strongly recommended: require this password for the web UI, API and app.
+      # Set it in a .env file next to this compose file.
+      - APP_PASSWORD=${APP_PASSWORD:-}
+      # User/group the server runs as; match the owner of your mounted folders.
+      # - PUID=1000
+      # - PGID=1000
+      # Extra folders that may be chosen as the download directory in Settings.
+      # - DOWNLOAD_ROOTS=/media/movies
+      # Extra hosts on private addresses the server may fetch streams/logos from.
+      # - ALLOWED_PRIVATE_HOSTS=192.168.1.50
       # Optional: live log monitor. Without a token /api/logs is localhost-only;
       # set a token to let a remote agent (Claude, Antigravity, …) connect.
       # - LOG_MONITOR_TOKEN=change-me

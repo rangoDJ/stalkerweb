@@ -269,22 +269,22 @@ class StalkerClient {
     };
   }
 
+  // True when a URL is on the portal's own host (or a subdomain of it).
+  isPortalUrl(url) {
+    try {
+      const u = new URL(url);
+      const b = new URL(this.getBasePath());
+      return u.hostname === b.hostname || u.hostname.endsWith('.' + b.hostname);
+    } catch { return false; }
+  }
+
   // Pick the right headers for fetching/probing a resolved stream URL.
   // Portal-internal URLs (same host/subdomain as the portal) need the full STB
   // header set incl. Authorization: Bearer; external CDN hosts get the minimal
   // libavformat fingerprint STBemu uses (no Bearer, no Referer). Shared by the
   // HLS proxy and the codec/type probe so both authenticate identically.
   streamHeadersFor(url) {
-    const basePath = this.getBasePath();
-    let internal = false;
-    if (basePath) {
-      try {
-        const u = new URL(url);
-        const b = new URL(basePath);
-        internal = u.hostname === b.hostname || u.hostname.endsWith('.' + b.hostname);
-      } catch { internal = false; }
-    }
-    if (internal) {
+    if (this.isPortalUrl(url)) {
       const headers = { ...this._buildHeaders() };
       delete headers['X-Requested-With'];
       delete headers['Accept'];
@@ -424,11 +424,12 @@ class StalkerClient {
         throw new StalkerError(
           'API',
           `Portal returned HTML instead of JSON. Check your portal URL — it should ` +
-          `end in /c/ (e.g. http://host/stalker_portal/c/). ` +
-          `Received: ${body.slice(0, 120)}...`
+          `end in /c/ (e.g. http://host/stalker_portal/c/).`
         );
       }
-      throw new StalkerError('API', `Unexpected string response: ${body.slice(0, 300)}`);
+      // Body stays out of the error: it is returned to API clients.
+      log.debug(TAG, `unexpected string response: ${body.slice(0, 300)}`);
+      throw new StalkerError('API', 'Portal returned an unexpected non-JSON response.');
     }
 
     return body; // parsed JSON object

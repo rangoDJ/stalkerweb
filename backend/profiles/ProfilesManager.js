@@ -37,7 +37,7 @@ class ProfilesManager {
   _save(data) {
     try {
       const tmp = this._file + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+      fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(tmp, this._file);
     } catch (e) {
       log.error(TAG, `save failed: ${e.message}`);

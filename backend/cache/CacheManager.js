@@ -41,7 +41,7 @@ class CacheManager {
   save(data) {
     try {
       const tmp = this.configFile + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+      fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(tmp, this.configFile);
       log.info(TAG, `config saved → ${this.configFile}`);
       return true;
@@ -58,8 +58,8 @@ class CacheManager {
     const key = tokenKey(portalUrl);
     const existing = this.load() || {};
     existing[key] = { token };
-    existing.token = token;
-    log.info(TAG, `token saved: ${key} → ${token}`);
+    if (!existing.portal || tokenKey(existing.portal) === key) existing.token = token;
+    log.info(TAG, `token saved: ${key}`);
     return this.save(existing);
   }
 
@@ -70,11 +70,12 @@ class CacheManager {
     if (!data) return null;
     const key = tokenKey(portalUrl);
     if (data[key]?.token) {
-      log.info(TAG, `token loaded: ${key} → ${data[key].token}`);
+      log.info(TAG, `token loaded: ${key}`);
       return data[key].token;
     }
-    if (data.token) {
-      log.info(TAG, `token loaded (legacy field): ${data.token}`);
+    // The legacy field belongs to the saved portal — never hand it to another.
+    if (data.token && data.portal && tokenKey(data.portal) === key) {
+      log.info(TAG, 'token loaded (legacy field)');
       return data.token;
     }
     return null;
@@ -85,7 +86,7 @@ class CacheManager {
     if (!sig) return false;
     const existing = this.load() || {};
     existing.portal_signature = sig;
-    log.info(TAG, `portal_signature saved: ${sig}`);
+    log.info(TAG, `portal_signature saved`);
     return this.save(existing);
   }
 

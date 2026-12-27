@@ -14,6 +14,7 @@ const axios  = require('axios');
 const crypto = require('crypto');
 const { Worker } = require('worker_threads');
 const CacheManager = require('../cache/CacheManager');
+const { GuardedHttpAgent, GuardedHttpsAgent } = require('../lib/outbound');
 const log = require('../logger');
 const TAG = 'logos';
 
@@ -42,6 +43,25 @@ function applyStripWords(channelName, stripWords) {
     result = result.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), '');
   }
   return result.replace(/\s+/g, ' ').trim();
+}
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const IMAGE_EXTS = ['.png', '.jpg', '.gif', '.webp', '.avif', '.bmp', '.ico', '.svg'];
+const httpAgent  = new GuardedHttpAgent();
+const httpsAgent = new GuardedHttpsAgent();
+
+function sniffImage(buf) {
+  const b = Buffer.from(buf);
+  const hex = b.toString('hex', 0, 4);
+  if (hex === '89504e47') return '.png';
+  if (hex.startsWith('ffd8ff')) return '.jpg';
+  if (hex === '47494638') return '.gif';
+  if (b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return '.webp';
+  if (/^ftypavi[fs]$/.test(b.toString('latin1', 4, 12))) return '.avif';
+  if (hex.startsWith('424d')) return '.bmp';
+  if (hex === '00000100') return '.ico';
+  if (/^\uFEFF?\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i.test(b.toString('utf8', 0, 2048))) return '.svg';
+  return null;
 }
 
 // Spawn a one-shot worker, send it one message, resolve/reject on reply.
@@ -200,12 +220,9 @@ class LogoManager {
     const failed = this._getFailedUrls();
     if (failed.has(url)) return null;
 
-    const hash = crypto.createHash('md5').update(url).digest('hex');
-    const ext  = path.extname(new URL(url).pathname) || '.png';
-    const filePath = path.join(this._cacheDir, hash + ext);
-
-    if (fs.existsSync(filePath)) {
-      return filePath;
+    const base = path.join(this._cacheDir, crypto.createHash('md5').update(url).digest('hex'));
+    for (const ext of IMAGE_EXTS) {
+      if (fs.existsSync(base + ext)) return base + ext;
     }
 
     // Download
@@ -217,9 +234,18 @@ class LogoManager {
         },
         responseType: 'arraybuffer',
         timeout: 10000,
+        maxContentLength: MAX_IMAGE_BYTES,
+        httpAgent, httpsAgent,
       });
-      fs.writeFileSync(filePath, resp.data);
-      return filePath;
+      // Decide the type from the bytes: portals mislabel images, and anything
+      // that isn't one must not be cached and served from our origin.
+      const ext = sniffImage(resp.data);
+      if (!ext) {
+        log.warn(TAG, `not an image, ignoring: ${url}`);
+        return null;
+      }
+      fs.writeFileSync(base + ext, resp.data);
+      return base + ext;
     } catch (err) {
       const status = err.response?.status;
       // Only cache permanent failures (404, 403, 410).
@@ -361,3 +387,4 @@ class LogoManager {
 }
 
 module.exports = LogoManager;
+module.exports.sniffImage = sniffImage;

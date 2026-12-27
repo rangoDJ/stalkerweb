@@ -18,6 +18,7 @@ const { isLanguageDisabled } = require('../lib/languages');
 
 // The portal's "show everything" pseudo-category.
 const ALL_CATEGORIES_ID = '*';
+const { withKey } = require('../middleware/access');
 const log = require('../logger');
 const TAG = 'vod';
 
@@ -88,7 +89,7 @@ module.exports = function vodRoutes(appState, config) {
       type,
       categoryId: category,
       page:       Math.max(1, parseInt(page, 10) || 1),
-      search:     search.trim(),
+      search:     String(search).trim(),
       fav:        fav === '1' ? 1 : 0,
     });
 
@@ -131,7 +132,8 @@ module.exports = function vodRoutes(appState, config) {
   // directly — the proxy carries the session cookies and handles auth.
   router.get('/stream', guard, async (req, res) => {
     const { vodManager } = appState;
-    const { videoId, cmd = '', series = '0', seasonId = '', episodeId = '' } = req.query;
+    const q = (name) => (typeof req.query[name] === 'string' ? req.query[name] : '');
+    const videoId = q('videoId'), cmd = q('cmd'), series = q('series'), seasonId = q('seasonId'), episodeId = q('episodeId');
     if (!videoId) return res.status(400).json({ error: 'videoId is required' });
 
     // Resolve up front. The result is cached in VodManager, so the subsequent
@@ -170,7 +172,7 @@ module.exports = function vodRoutes(appState, config) {
     }
 
     appState.touchActivity?.();
-    res.json({ streamUrl: `/proxy/vod/stream${ext}?${p}`, videoId, isHls });
+    res.json({ streamUrl: withKey(`/proxy/vod/stream${ext}?${p}`), videoId, isHls });
   });
 
   // ── Continue Watching progress (no session guard — persists across disconnects) ──

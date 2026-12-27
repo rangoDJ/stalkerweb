@@ -4,6 +4,7 @@
 // Handles VOD and Series content: categories, item listings, seasons, stream resolution.
 // Mirrors the logic in plugin.video.stalkervod (api.py) ported to Node.js.
 
+const { withKey } = require('../middleware/access');
 const log = require('../logger');
 const TAG = 'VodManager';
 
@@ -53,11 +54,14 @@ class VodManager {
     const maxPageItems = parseInt(js.max_page_items || '14', 10) || 14;
     const totalPages   = Math.max(1, Math.ceil(totalItems / maxPageItems));
 
-    // Fetch additional pages (same pattern as the Kodi plugin)
+    // Fetch additional pages (same pattern as the Kodi plugin). `lastPage` is
+    // reported back so clients continue after the pages they already received.
+    let lastPage = page;
     for (let p2 = page + 1; p2 <= Math.min(page + maxPages - 1, totalPages); p2++) {
       try {
         const r2 = await this.client._stalkerCall({ ...params, p: String(p2) });
         items = items.concat(Array.isArray(r2?.js?.data) ? r2.js.data : []);
+        lastPage = p2;
       } catch (e) {
         log.warn(TAG, `multi-page fetch: page ${p2} failed — ${e.message}`);
         break;
@@ -68,7 +72,7 @@ class VodManager {
       items:      items.map(i => this._normalizeItem(i)),
       totalItems,
       totalPages,
-      page,
+      page: lastPage,
     };
   }
 
@@ -81,17 +85,33 @@ class VodManager {
   //   episode: movie_id=<showId> season_id=<s> episode_id=<e>→ the file record
   // create_link then uses /media/file_<fileId>.mpg with series=<series_number>.
 
+  // Walks every page of a season/episode listing. Portals page these at ~14
+  // items, so reading only the first page silently truncated longer seasons.
+  async _listAll(ids) {
+    const MAX_PAGES = 50;
+    const out = [];
+    const seen = new Set();
+    for (let p = 1; p <= MAX_PAGES; p++) {
+      const r = await this.client._stalkerCall({
+        type: 'vod', action: 'get_ordered_list', ...ids, sortby: 'added', p: String(p),
+      });
+      const data = Array.isArray(r?.js?.data) ? r.js.data : [];
+      // Some portals ignore `p` and repeat page 1 — stop once nothing is new.
+      const fresh = data.filter(d => !seen.has(String(d.id)));
+      if (fresh.length === 0) break;
+      for (const d of fresh) { seen.add(String(d.id)); out.push(d); }
+      const total = parseInt(r.js.total_items, 10) || 0;
+      if (out.length >= total) break;
+    }
+    return out;
+  }
+
   async getSeasons(showId) {
-    const r = await this.client._stalkerCall({
-      type:       'vod',
-      action:     'get_ordered_list',
+    const data = await this._listAll({
       movie_id:   String(showId),
       season_id:  '0',
       episode_id: '0',
-      sortby:     'added',
-      p:          '1',
     });
-    const data = Array.isArray(r?.js?.data) ? r.js.data : [];
     return data.map(s => ({
       id:            String(s.id),
       name:          s.season_name || s.name || s.o_name || `Season ${s.season_number || s.id}`,
@@ -101,16 +121,11 @@ class VodManager {
   }
 
   async getEpisodes(showId, seasonId) {
-    const r = await this.client._stalkerCall({
-      type:       'vod',
-      action:     'get_ordered_list',
+    const data = await this._listAll({
       movie_id:   String(showId),
       season_id:  String(seasonId),
       episode_id: '0',
-      sortby:     'added',
-      p:          '1',
     });
-    const data = Array.isArray(r?.js?.data) ? r.js.data : [];
     return data.map(e => ({
       episodeId:     String(e.id),
       seriesNumber:  e.series_number != null ? String(e.series_number) : '',
@@ -225,14 +240,16 @@ class VodManager {
   // opts: { seasonId, episodeId } for TV-show episodes. For movies, omit them.
   async getStreamUrl(videoId, cmd, series = 0, opts = {}) {
     const { seasonId = '', episodeId = '' } = opts;
-    const key = `${videoId}:${parseInt(series, 10) || 0}:${episodeId || ''}`;
+    const key = JSON.stringify([videoId, parseInt(series, 10) || 0, seasonId, episodeId, cmd || '']);
     const hit = this._linkCache.get(key);
     if (hit && Date.now() - hit.ts < VOD_LINK_TTL_MS) {
       log.debug(TAG, `VOD link cache hit for ${key}`);
       return hit.url;
     }
     const url = await this._resolveStreamUrl(videoId, cmd, series, { seasonId, episodeId });
+    this._linkCache.delete(key);
     this._linkCache.set(key, { url, ts: Date.now() });
+    if (this._linkCache.size > 200) this._linkCache.delete(this._linkCache.keys().next().value);
     return url;
   }
 
@@ -325,7 +342,7 @@ class VodManager {
     // Demoted below create_link so it no longer adds a 10s timeout to every
     // successful play — only runs when create_link yields nothing.
     try {
-      const playUrl = `${this.client.basePath}play/movie.php?movie_id=${videoId}`;
+      const playUrl = `${this.client.basePath}play/movie.php?movie_id=${encodeURIComponent(videoId)}`;
       log.info(TAG, `VOD legacy probe via play/movie.php?movie_id: ${playUrl}`);
       const response = await this.client.http.get(playUrl, {
         headers: this.client._buildHeaders(),
@@ -379,7 +396,7 @@ class VodManager {
   // same-origin — exactly how channel logos are handled.
   resolveScreenshot(uri) {
     const abs = this._absoluteScreenshotUrl(uri);
-    return abs ? `/api/logos/render?url=${encodeURIComponent(abs)}` : null;
+    return abs ? withKey(`/api/logos/render?url=${encodeURIComponent(abs)}`) : null;
   }
 
   // Resolve a portal-relative screenshot URI to an absolute portal URL.
