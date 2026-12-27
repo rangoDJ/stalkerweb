@@ -143,9 +143,17 @@ class ChannelManager {
 
     // Step 1: get_all_channels (seeds the basic list)
     log.info(TAG, 'channel load [2/3]: seeding list (itv.get_all_channels)');
-    const allData = await this.client.itvGetAllChannels();
-    if (allData?.js?.data) {
-      this._parseChannels(allData);
+    // Some portals time out building the full list but still serve it page by
+    // page, so a failure here must not stop the paged load below.
+    let seedError = null;
+    try {
+      const allData = await this.client.itvGetAllChannels();
+      if (allData?.js?.data) {
+        this._parseChannels(allData);
+      }
+    } catch (e) {
+      seedError = e;
+      log.warn(TAG, `channel load [2/3]: full list failed (${e.message}) — loading page by page`);
     }
     log.info(TAG, `channel load [2/3]: seeded ${this._channels.length} channels`);
 
@@ -211,6 +219,9 @@ class ChannelManager {
       pagesFailed = failed.length;
       pagesOk     = maxPages - pagesFailed;
     }
+
+    // The pages had nothing either: report the original failure.
+    if (seedError && this._channels.length === 0) throw seedError;
 
     // Deduplicate by uniqueId
     const beforeDedup = this._channels.length;

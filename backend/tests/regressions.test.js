@@ -33,6 +33,20 @@ describe('ChannelManager loading', () => {
     await expect(cm.loadChannels()).rejects.toThrow()
     expect(cm.getChannel('1').name).toBe('X')      // failed reload keeps the list
   })
+
+  it('loads page by page when the portal never returns the full list', async () => {
+    const rows = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, name: `C${i + 1}`, number: i + 1, tv_genre_id: 5 }))
+    const cm = new ChannelManager({
+      getBasePath: () => 'http://p.example/',
+      itvGetGenres: async () => ({ js: [{ id: 5, title: 'news' }] }),
+      itvGetAllChannels: async () => { throw new Error('timeout of 10000ms exceeded') },
+      itvGetOrderedList: async (_g, p) => ({ js: { total_items: 30, max_page_items: 14, data: rows.slice((p - 1) * 14, p * 14) } }),
+    }, tmp())
+    await cm.loadChannels()
+    expect(cm.getChannels()).toHaveLength(30)
+    expect(cm.getChannel('30').genre).toBe('News')
+    expect(cm.getProgress()).toMatchObject({ loading: false, channelCount: 30 })
+  })
 })
 
 describe('GuideManager cache', () => {
