@@ -14,7 +14,9 @@ val appVersionCode = (versionParts.getOrElse(0) { 0 } * 1_000_000) +
 
 android {
     namespace = "com.stalkerweb.android"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "com.stalkerweb.android"
